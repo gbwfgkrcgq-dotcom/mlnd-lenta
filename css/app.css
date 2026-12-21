@@ -324,3 +324,11 @@ dialog::backdrop { background: rgba(15, 20, 30, .35); }
 .syncb.err { color: var(--amber); border-color: #f1d9b0; background: #fffaf2; }
 .syncb.offline { color: var(--faint); }
 .dlg .hint a { color: var(--green2); }
+
+/* потенциал в окне — призрак */
+.card.inc.potc { grid-template-areas: "nm amt" "meta btns"; background: var(--waitBg); border: 1.5px dashed #c9bdf3; border-left: 3px dashed var(--wait); }
+.card.inc.potc > .nm { font-weight: 500; color: #4c3d99; }
+.card.inc.potc > .amt { color: var(--wait); }
+.card.inc.potc > .btns button { padding: 1px 8px; font-size: 11px; background: var(--wait); border-color: var(--wait); color: #fff; }
+.card.inc.potc.late > .meta { color: var(--amber); }
+.hero .potl { font-style: normal; color: var(--wait); margin-left: 6px; }

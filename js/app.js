@@ -149,15 +149,15 @@
     const isWait = x => x.kind === 'inc' && !x.done && !!(x.pot || x.wait);
     const pending = x => x.kind === 'exp' && !x.done && x.src && incs[x.src] && isWait(incs[x.src]);
     const shown = x => !(x.done && parse(x.date) < first);
-    const view = cols.map(c => ({ ...c, incs: [], exps: [], life: 0 }));
+    const view = cols.map(c => ({ ...c, incs: [], exps: [], pots: [], life: 0 }));
     S.items.forEach(x => {
       if (!shown(x)) return;
       const k = colOf(parse(x.date)); if (k < 0) return;
-      if (x.kind === 'exp') view[k].exps.push(x); else if (!isWait(x)) view[k].incs.push(x);
+      if (x.kind === 'exp') view[k].exps.push(x); else (isWait(x) ? view[k].pots : view[k].incs).push(x);
     });
     // в списке трат: сначала неоплаченные по дате, ждущие денег — в конце, оплаченные — внизу
     const rank = x => (x.done ? 2 : pending(x) ? 1 : 0);
-    view.forEach(c => { c.incs.sort((a, b) => a.date.localeCompare(b.date)); c.exps.sort((a, b) => rank(a) - rank(b) || a.date.localeCompare(b.date)); });
+    view.forEach(c => { c.incs.sort((a, b) => a.date.localeCompare(b.date)); c.pots.sort((a, b) => a.date.localeCompare(b.date)); c.exps.sort((a, b) => rank(a) - rank(b) || a.date.localeCompare(b.date)); });
     // на руках: последняя сверка + всё, что отмечено ✓ после неё
     const base = S.onHand.amount + S.items.reduce((s, x) => s + (x.done && (x.doneTs || 0) > S.onHand.ts ? (x.kind === 'inc' ? x.amount : -x.amount) : 0), 0);
     const lpd = lifePerDay();
@@ -170,6 +170,7 @@
     // котёл окна: в текущем окне — то, что на руках, плюс точные доходы, которые ещё придут; дальше — точные доходы окна
     view.forEach(c => {
       c.sure = c.incs.filter(x => !x.done).reduce((s, x) => s + x.amount, 0);
+      c.potSum = c.pots.reduce((s, x) => s + x.amount, 0);
       c.hand = c.k === 0 ? base : 0;
       c.spend = c.exps.filter(x => !x.done && !pending(x)).reduce((s, x) => s + x.amount, 0);
       c.waitSpend = c.exps.filter(x => pending(x)).reduce((s, x) => s + x.amount, 0);
@@ -217,7 +218,7 @@
   const board = $('board');
   function render() {
     arrive(); compute();
-    renderTiles(); renderPots(); renderGoals();
+    renderTiles(); renderGoals();
     const out = [];
     C.cols.forEach(c => {
       const now = TODAY >= c.start && TODAY <= c.end;
@@ -228,8 +229,8 @@
           <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
           <span class="csum">${c.sure ? `<em class="in">+${fmt(c.sure)}</em>` : ''}${c.spend ? `<em class="out">−${fmt(c.spend)}</em>` : ''}<em class="${c.free < 0 ? 'bad' : ''}">${c.free < 0 ? 'не хватает ' + fmt(-c.free) : 'свободно ' + fmt(c.free)}</em></span></header>`);
       // доходы окна — полосой наверху
-      out.push(`<div class="istrip">${c.incs.map(incHTML).join('') || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
-      out.push(`<div class="pool">${c.hand ? `<span>на руках ${sfmt(c.hand)}</span>` : ''}<span>${c.hand ? '+ придёт' : 'придёт'} <b>${fmt(c.sure)}</b></span></div>`);
+      out.push(`<div class="istrip">${c.incs.map(incHTML).join('') + c.pots.map(potHTML).join('') || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
+      out.push(`<div class="pool">${c.hand ? `<span>на руках ${sfmt(c.hand)}</span>` : ''}<span>${c.hand ? '+ придёт' : 'придёт'} <b>${fmt(c.sure)}</b></span>${c.potSum ? `<span class="w">потенциал ~${fmt(c.potSum)}</span>` : ''}</div>`);
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
       // траты окна — общий список, платятся из котла
       // траты свёрнуты в строку — раскрываются по нажатию
@@ -264,6 +265,15 @@
       <span class="meta">${st}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
     </div>`;
   }
+  // потенциал — бледная пунктирная карточка в своём окне, в суммы не входит
+  function potHTML(x) {
+    const d = parse(x.date), late = d < TODAY, deps = (C.deps[x.id] || []).filter(e => !e.done);
+    return `<div class="card inc potc${late ? ' late' : ''}" data-id="${x.id}" title="Потенциал — пока не считаем. ${esc(x.note || '')}">
+      <span class="nm">${esc(x.name || 'Доход')}</span><b class="amt">~${fmt(x.amount)}</b>
+      <span class="meta">${late ? 'ждал к ' : 'жду к '}${dShort(d)}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
+      <span class="btns"><button data-a="fact" title="Деньги точно будут — в план">в факт</button></span>
+    </div>`;
+  }
   function expHTML(x) {
     const d = parse(x.date), late = !x.done && d < TODAY, g = x.goal && goalById(x.goal);
     return `<div class="card exp${x.done ? ' done' : ''}${C.pending(x) ? ' pend' : ''}${late ? ' late' : ''}${g ? ' gl' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
@@ -283,7 +293,7 @@
     if (!seen || seen.mk !== mk || seen.v !== e.all) { UI.earnSeen = { mk, v: e.all }; saveUI(); }
     const animOn = earnAnim && earnAnim.to === e.all && performance.now() - earnAnim.t0 < 1100;
     t.push(`<div class="hero"><span class="lbl">${mkName(mk)} · заработано</span><b class="big" id="earnNum">${fmt(animOn ? earnAnim.from : e.all)}</b>
-      <small>пришло ${fmt(e.got)}${e.all - e.got ? ` · ещё придёт ${fmt(e.all - e.got)}` : ''}${prevBest && e.all > prevBest ? '<i class="rec">★ рекорд</i>' : ''}</small>
+      <small>пришло ${fmt(e.got)}${e.all - e.got ? ` · ещё придёт ${fmt(e.all - e.got)}` : ''}${prevBest && e.all > prevBest ? '<i class="rec">★ рекорд</i>' : ''}${C.pots.length ? `<i class="potl">+ потенциал ~${fmt(C.pots.reduce((s, x) => s + x.amount, 0))}</i>` : ''}</small>
       <div class="bars">${ks.map((k, i) => `<i class="${k === mk ? 'cur' : k > mk ? 'fut' : ''}" style="height:${Math.max(4, vals[i] / mx * 100)}%" title="${mkName(k)}: ${fmt(vals[i])}"><em>${MS[((k % 12) + 12) % 12]}</em></i>`).join('')}</div></div>`);
     // щит: обязательные платежи месяца, деньги идут на них первыми
     let closed = null;
@@ -325,12 +335,6 @@
       c.style.setProperty('--r', ((Math.random() - .5) * 540).toFixed(0) + 'deg'); c.style.animationDelay = (Math.random() * 180).toFixed(0) + 'ms';
       document.body.appendChild(c); setTimeout(() => c.remove(), 1500);
     }
-  }
-  // потенциал: деньги, которые ещё не точно — в расчёт не входят
-  function renderPots() {
-    const p = C.pots, sum = p.reduce((s, x) => s + x.amount, 0);
-    $('pots').innerHTML = `<div class="ph"><b>Потенциал${sum ? ' ~' + fmt(sum) : ''}</b><span>${p.length ? 'пока не считаем' : 'ещё не точные деньги'}</span><button data-pa="add">＋ потенциал</button></div>` +
-      p.map(x => { const deps = (C.deps[x.id] || []).filter(e => !e.done); return `<div class="pot" data-pot="${x.id}" title="${esc(x.note || '')}"><span class="nm">${esc(x.name || 'Доход')}</span><b>~${fmt(x.amount)}</b><small>${deps.length ? 'ждут: ' + deps.map(e => esc(e.name)).join(', ') : esc(x.cat || (x.note || '').split('\n')[0] || '')}</small><button data-pa="fact">в факт</button></div>`; }).join('');
   }
   function renderGoals() {
     $('goals').innerHTML = S.goals.map(g => {
@@ -786,12 +790,6 @@
     else if (a === 'more') { const r = b.getBoundingClientRect(); moreMenu(r.right - 240, r.bottom + 4); }
     else if (a === 'sync') { const r = b.getBoundingClientRect(); syncMenu(r.left, r.bottom + 4); }
   });
-  $('pots').addEventListener('click', e => {
-    const b = e.target.closest('[data-pa]'), p = e.target.closest('.pot');
-    if (b && b.dataset.pa === 'add') { edit(null, 'inc', { pot: true }); return; }
-    const x = p && byId(p.dataset.pot); if (!x) return;
-    if (b && b.dataset.pa === 'fact') toFact(x); else edit(x);
-  });
   $('goals').addEventListener('click', e => {
     const b = e.target.closest('[data-ga]'), gEl = e.target.closest('.goal'); if (!gEl) return;
     const g = S.goals.find(x => x.id === gEl.dataset.goal);
@@ -802,6 +800,7 @@
     if (target && target.nodeType !== 1) target = target.parentElement;
     const a = target && target.closest('[data-a]');
     if (a && a.dataset.a === 'ck' && x.kind === 'exp') toggleDone(x);
+    else if (a && a.dataset.a === 'fact') toFact(x);
     else edit(x);
   }
   board.addEventListener('click', e => {
@@ -810,7 +809,7 @@
     const tog = e.target.closest('[data-tog]');
     if (tog && mq.matches) { toggleCol(+tog.dataset.tog); return; }
     const add = e.target.closest('[data-a=addc]');
-    if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
+    if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Потенциал в это окно', f: () => edit(null, 'inc', { pot: true, date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
   });
 
   /* ---------- перетаскивание: мышью сразу, пальцем — после долгого нажатия ---------- */
