@@ -86,12 +86,26 @@
   const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) { toast('Не сохранилось: ' + e.message); } };
   const saveUI = () => { try { localStorage.setItem(LSUI, JSON.stringify(UI)); } catch (e) { /* */ } };
   let undo = [], redo = [];
-  function mutate(fn, msg) {
-    undo.push(JSON.stringify(S)); if (undo.length > 200) undo.shift(); redo = [];
-    fn(); save(); render(); if (typeof msg === 'function') msg = msg(); if (msg) toast(msg);
+  // метки для синхрона: изменённая карточка (доход, трата, копилка) получает u = время правки, удалённая попадает в S.del
+  function stamp(prevStr) {
+    const p = JSON.parse(prevStr), now = Date.now(); S.del = S.del || {};
+    const strip = x => { const r = Object.assign({}, x); delete r.u; return JSON.stringify(r); };
+    ['items', 'goals'].forEach(k => {
+      const pm = new Map((p[k] || []).map(x => [x.id, strip(x)])), cur = new Set();
+      (S[k] || []).forEach(x => { cur.add(x.id); if (pm.get(x.id) !== strip(x)) { x.u = now; delete S.del[x.id]; } });
+      pm.forEach((v, id) => { if (!cur.has(id)) S.del[id] = now; });
+    });
+    if (JSON.stringify(p.settings) !== JSON.stringify(S.settings)) S.sTs = now;
+    if (JSON.stringify(p.onHand) !== JSON.stringify(S.onHand)) S.onHand.ts = Math.max(S.onHand.ts || 0, now);
   }
-  const doUndo = () => { if (!undo.length) return; redo.push(JSON.stringify(S)); S = JSON.parse(undo.pop()); save(); render(); toast('Отменено'); };
-  const doRedo = () => { if (!redo.length) return; undo.push(JSON.stringify(S)); S = JSON.parse(redo.pop()); save(); render(); };
+  function mutate(fn, msg) {
+    const prev = JSON.stringify(S);
+    undo.push(prev); if (undo.length > 200) undo.shift(); redo = [];
+    fn(); stamp(prev); save(); render(); if (typeof msg === 'function') msg = msg(); if (msg) toast(msg);
+    syncSoon();
+  }
+  const doUndo = () => { if (!undo.length) return; const prev = JSON.stringify(S); redo.push(prev); S = JSON.parse(undo.pop()); stamp(prev); save(); render(); toast('Отменено'); syncSoon(); };
+  const doRedo = () => { if (!redo.length) return; const prev = JSON.stringify(S); undo.push(prev); S = JSON.parse(redo.pop()); stamp(prev); save(); render(); syncSoon(); };
   let toastT;
   function toast(msg, ms, act) {
     const t = $('toast'); t.textContent = msg;
@@ -585,6 +599,141 @@
     mutate(() => { if (pd.length) s.paydays = pd; s.foodPerDay = r.food; s.fuelPerWeek = r.fuel; s.life = r.life; }, 'Настройки сохранены');
   }
 
+  /* ---------- синхрон через твой GitHub ----------
+     Файл lenta.enc.json в ветке sync репозитория mlnd-lenta (сайт с этой ветки не собирается).
+     Внутри — те же данные, зашифрованные паролем (AES-256-GCM): GitHub видит только шифр.
+     На устройстве хранятся ключ доступа GitHub и ключ шифрования (не пароль).
+     Склейка по карточкам: у каждой своя метка времени правки, побеждает более свежая. */
+  const GH = { repo: 'gbwfgkrcgq-dotcom/mlnd-lenta', branch: 'sync', path: 'lenta.enc.json' };
+  const LSSYNC = 'mlnd2.sync', SYNC_SALT = 'mlnd-lenta-sync-v1', SYNC_ITER = 600000;
+  const b64e = buf => { let s = ''; new Uint8Array(buf).forEach(c => { s += String.fromCharCode(c); }); return btoa(s); };
+  const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  let syncCfg = safeJSON(localStorage.getItem(LSSYNC)), sKey = null, sBusy = false, sAgain = false, sTimer = null, sState = '';
+  async function deriveKey(pass, salt) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: SYNC_ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  }
+  async function getKey() { if (!sKey) sKey = await crypto.subtle.importKey('raw', b64d(syncCfg.key), 'AES-GCM', false, ['encrypt', 'decrypt']); return sKey; }
+  async function encS(obj, key) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key || await getKey(), new TextEncoder().encode(JSON.stringify(obj)));
+    return JSON.stringify({ v: 1, iv: b64e(iv), ct: b64e(ct) });
+  }
+  async function decS(txt, key) {
+    const o = JSON.parse(txt);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(o.iv) }, key || await getKey(), b64d(o.ct));
+    return JSON.parse(new TextDecoder().decode(pt));
+  }
+  function ghErr(status) {
+    const e = new Error(status === 401 ? 'GitHub не принял ключ доступа (истёк или неверный)' : status === 403 || status === 404 ? 'У ключа нет доступа к mlnd-lenta (нужно Contents: Read and write)' : 'GitHub ответил ' + status);
+    e.status = status; return e;
+  }
+  async function ghGet(token) {
+    const r = await fetch(`https://api.github.com/repos/${GH.repo}/contents/${GH.path}?ref=${GH.branch}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' } });
+    if (r.status === 404) {
+      // файла ещё нет — или ключ не видит репозиторий: проверяем доступ к самому репозиторию
+      const rr = await fetch(`https://api.github.com/repos/${GH.repo}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' } });
+      if (!rr.ok) throw ghErr(rr.status);
+      return { sha: null, text: null };
+    }
+    if (!r.ok) throw ghErr(r.status);
+    const j = await r.json();
+    return { sha: j.sha, text: atob((j.content || '').replace(/\s/g, '')) };
+  }
+  async function ghPut(token, text, sha) {
+    const r = await fetch(`https://api.github.com/repos/${GH.repo}/contents/${GH.path}`, {
+      method: 'PUT', headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'синхрон ' + new Date().toISOString().slice(0, 16), content: btoa(text), branch: GH.branch, ...(sha ? { sha } : {}) })
+    });
+    if (r.status === 409 || r.status === 422) { const e = new Error('конфликт'); e.conflict = true; throw e; }
+    if (!r.ok) throw ghErr(r.status);
+  }
+  // склейка двух версий: по карточкам побеждает более свежая правка; удаления помнятся
+  function merge(loc, rem) {
+    const del = Object.assign({}, rem.del || {});
+    Object.entries(loc.del || {}).forEach(([k, v]) => { if (!(del[k] >= v)) del[k] = v; });
+    const pick = (la, lb) => {
+      const m = new Map(); (lb || []).forEach(x => m.set(x.id, x));
+      (la || []).forEach(x => { const o = m.get(x.id); if (!o || (x.u || 0) >= (o.u || 0)) m.set(x.id, x); });
+      return [...m.values()].filter(x => !(del[x.id] >= (x.u || 0)));
+    };
+    const out = Object.assign({}, rem, loc);
+    out.items = pick(loc.items, rem.items); out.goals = pick(loc.goals, rem.goals); out.del = del;
+    out.onHand = (loc.onHand || {}).ts >= ((rem.onHand || {}).ts || 0) ? loc.onHand : rem.onHand;
+    if ((rem.sTs || 0) > (loc.sTs || 0)) { out.settings = rem.settings; out.sTs = rem.sTs; }
+    out.pool = !!(loc.pool || rem.pool); out.v3 = !!(loc.v3 || rem.v3);
+    return clone(out);
+  }
+  const canon = s => JSON.stringify({ i: [...(s.items || [])].sort((p, q) => (p.id < q.id ? -1 : 1)), g: [...(s.goals || [])].sort((p, q) => (p.id < q.id ? -1 : 1)), d: s.del || {}, h: s.onHand, st: s.settings, t: s.sTs || 0 });
+  function setSync(st, msg) {
+    sState = st;
+    const b = document.querySelector('[data-top=sync]'); if (!b) return;
+    b.className = 'syncb ' + st;
+    b.textContent = { off: '☁ синхрон', ok: '☁ ✓', busy: '☁ …', err: '☁ !', offline: '☁ нет сети' }[st] || '☁';
+    b.title = { off: 'Синхрон между устройствами выключен — нажми, чтобы включить', ok: 'Синхронизировано' + (msg ? ': ' + msg : ''), busy: 'Синхронизирую…', err: 'Синхрон не прошёл: ' + (msg || ''), offline: 'Нет сети — отправлю, когда появится' }[st] || '';
+  }
+  function syncSoon(ms) { if (!syncCfg) return; clearTimeout(sTimer); sTimer = setTimeout(syncNow, ms || 1500); }
+  async function syncNow() {
+    if (!syncCfg) return;
+    if (sBusy) { sAgain = true; return; }
+    if (!navigator.onLine) { setSync('offline'); return; }
+    sBusy = true; setSync('busy');
+    try {
+      for (let tries = 0; ; tries++) {
+        const r = await ghGet(syncCfg.token);
+        const rem = r.text ? await decS(r.text) : null;
+        const merged = rem ? merge(S, rem) : clone(S);
+        if (canon(merged) !== canon(S)) {
+          // пока открыт редактор или идёт перетаскивание — не подменяем данные под руками
+          if (dlg.open || dg) { sBusy = false; syncSoon(3000); setSync('busy'); return; }
+          S = normalize(merged); undo = []; redo = []; save(); render();
+        }
+        if (rem && canon(merged) === canon(rem)) break;
+        try { await ghPut(syncCfg.token, await encS(S), r.sha); break; }
+        catch (e) { if (!e.conflict || tries >= 3) throw e; }
+      }
+      setSync('ok', new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }));
+    } catch (e) {
+      setSync(navigator.onLine ? 'err' : 'offline', e.name === 'OperationError' ? 'пароль не подходит к данным в облаке' : e.message);
+    }
+    sBusy = false;
+    if (sAgain) { sAgain = false; syncNow(); }
+  }
+  async function syncSetup() {
+    const r = await modal('Синхрон между устройствами', `
+      <p>Данные будут лежать в твоём репозитории <b>mlnd-lenta</b> (ветка sync), зашифрованные паролем — GitHub видит только шифр. Включи на каждом устройстве: телефон, комп.</p>
+      <label class="f">GitHub-ключ доступа<input name="t" required placeholder="github_pat_…" autocomplete="off" spellcheck="false"></label>
+      <p class="hint">Ключ создаётся на GitHub: <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Settings → Developer settings → Fine-grained tokens → Generate</a>. Repository access — Only select repositories → mlnd-lenta. Permissions → Contents → Read and write. Один ключ подойдёт для всех устройств.</p>
+      <label class="f">Пароль от приложения<input name="p" type="password" required autocomplete="current-password"></label>
+      <p class="hint">Тот же, что на входе. Нужен, чтобы шифровать данные; сам пароль на устройстве не хранится.</p>`,
+    [{ t: 'Отмена', skip: true, v: null }, { t: 'Включить', cls: 'primary', read: f => ({ t: f.t.value.trim(), p: f.p.value }) }]);
+    if (!r || !r.t || !r.p) return;
+    setSync('busy'); toast('Проверяю ключ и пароль…', 8000);
+    try {
+      // пароль сверяем с зашифрованной копией сайта (если открыт сайт) — чтобы опечатка не уехала в облако
+      if (window.MLND_ENC) { const E = window.MLND_ENC; await decS(JSON.stringify({ iv: E.iv, ct: E.ct }), await deriveKey(r.p, b64d(E.salt))); }
+      const key = await deriveKey(r.p, new TextEncoder().encode(SYNC_SALT));
+      const g = await ghGet(r.t);
+      if (g.text) await decS(g.text, key);
+      syncCfg = { token: r.t, key: b64e(await crypto.subtle.exportKey('raw', key)) }; sKey = null;
+      localStorage.setItem(LSSYNC, JSON.stringify(syncCfg));
+      toast(g.text ? 'Синхрон включён — подтягиваю данные с других устройств' : 'Синхрон включён — это устройство первое, отправляю данные');
+      syncNow();
+    } catch (e) {
+      setSync(syncCfg ? 'err' : 'off', e.message);
+      toast(e.name === 'OperationError' ? 'Пароль не подходит' : e.message, 6000);
+    }
+  }
+  function syncMenu(x, y) {
+    if (!syncCfg) { syncSetup(); return; }
+    openMenu([
+      { t: '↻ Синхронизировать сейчас', f: syncNow },
+      { t: 'Ключ или пароль сменились…', f: syncSetup },
+      '-',
+      { t: 'Выключить на этом устройстве', cls: 'danger', f: () => { localStorage.removeItem(LSSYNC); syncCfg = null; sKey = null; setSync('off'); toast('Синхрон выключен на этом устройстве. Данные здесь остались.'); } }
+    ], x, y);
+  }
+
   /* ---------- меню ---------- */
   const menu = $('menu');
   function openMenu(items, x, y) {
@@ -600,6 +749,7 @@
     openMenu([
       { t: 'Вперёд на: ' + [2, 3, 6, 12].map(m => (m === UI.months ? `[${m} мес]` : m + ' мес')).join(' · '), f: () => { const o = [2, 3, 6, 12]; UI.months = o[(o.indexOf(UI.months) + 1) % o.length]; saveUI(); render(); } },
       { t: '⚙ Настройки…', f: settings },
+      { t: '☁ Синхрон между устройствами…', f: () => syncMenu(x, y) },
       '-',
       { t: '💾 Скачать копию', f: () => download('3MLND-lenta_' + iso(TODAY) + '.json', JSON.stringify(S, null, 1)) },
       { t: '📂 Загрузить копию…', f: () => $('fileIn').click() },
@@ -634,6 +784,7 @@
     else if (a === 'undo') doUndo(); else if (a === 'redo') doRedo();
     else if (a === 'today') { board.scrollTo({ left: 0, behavior: 'smooth' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     else if (a === 'more') { const r = b.getBoundingClientRect(); moreMenu(r.right - 240, r.bottom + 4); }
+    else if (a === 'sync') { const r = b.getBoundingClientRect(); syncMenu(r.left, r.bottom + 4); }
   });
   $('pots').addEventListener('click', e => {
     const b = e.target.closest('[data-pa]'), p = e.target.closest('.pot');
@@ -745,11 +896,17 @@
     if (e.key === 'Escape') { menu.hidden = true; if (dg) endDrag(null, true); }
   });
   window.addEventListener('storage', e => { if (e.key === LS && e.newValue) { const s = safeJSON(e.newValue); if (s) { S = normalize(s); render(); } } });
+  // синхрон: при открытии, при возврате в приложение, раз в минуту и когда появилась сеть
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(300); });
+  window.addEventListener('online', () => syncSoon(300));
+  window.addEventListener('offline', () => { if (syncCfg) setSync('offline'); });
+  setInterval(() => { if (!document.hidden) syncSoon(10); }, 60000);
   const dayCheck = () => { const n = new Date(); if (dnum(n.getFullYear(), n.getMonth(), n.getDate()) !== TODAY && !dlg.open) location.reload(); };
   setInterval(dayCheck, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) dayCheck(); });
 
   mq.addEventListener('change', render);
   render();
-  window.__lenta = { get S() { return S; }, get C() { return C; } };
+  setSync(syncCfg ? 'ok' : 'off'); syncSoon(50);
+  window.__lenta = { get S() { return S; }, get C() { return C; }, merge, canon, syncNow };
 })();
