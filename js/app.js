@@ -116,7 +116,8 @@
     });
     const hole = view.find(c => c.bal < 0);
     const waitSum = S.items.filter(isWait).reduce((s, x) => s + x.amount, 0);
-    C = { cols: view, colOf, incs, deps, isWait, pending, base, hole, waitSum, first, lastEnd };
+    const parts = {}; S.items.forEach(x => { if (x.part) parts[x.part] = (parts[x.part] || 0) + 1; });
+    C = { parts, cols: view, colOf, incs, deps, isWait, pending, base, hole, waitSum, first, lastEnd };
   }
   const usedOf = id => (C.deps[id] || []).reduce((s, x) => s + x.amount, 0);
 
@@ -148,7 +149,10 @@
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
       out.push(`<div class="loose${c.loose.length ? '' : ' empty'}" data-loose="${c.k}">${c.loose.length ? `<div class="lh">без источника${looseSum ? ' · ' + fmt(looseSum) : ''}</div>` : ''}${c.loose.map(expHTML).join('')}</div>`);
       out.push(`<button class="addc" data-a="addc" data-col="${c.k}">＋ в это окно</button>`);
-      out.push(`<footer class="cf">${c.life ? `<span title="Еда и бензин считаются сами: ${fmt(lifePerDay())} в день">еда и бензин −${fmt(c.life)}</span>` : '<span></span>'}<span class="${c.bal < 0 ? 'bad' : ''}">остаток ${sfmt(c.bal)}</span></footer></section>`);
+      // свободно в окне: что осталось от доходов окна после трат под ними (пришедшие без трат — уже потрачены), минус еда и бензин
+      const wf = c.incs.filter(x => !C.isWait(x) && (!x.done || usedOf(x.id))).reduce((s, x) => s + x.amount - usedOf(x.id), 0) - c.life;
+      out.push(`<footer class="cf"><div class="fr"><span>свободно в окне</span><b class="${wf < 0 ? 'bad' : 'ok'}">${sfmt(wf)}</b></div>
+        <div class="sub">${c.life ? `<span title="Еда и бензин считаются сами: ${fmt(lifePerDay())} в день · выключить — Ещё → Настройки">еда и бензин −${fmt(c.life)}</span>` : ''}${looseSum ? `<span class="bad">без источника −${fmt(looseSum)}</span>` : ''}<span class="${c.bal < 0 ? 'bad' : ''}">остаток ${sfmt(c.bal)}</span></div></footer></section>`);
     });
     board.innerHTML = out.join('');
     document.querySelector('[data-top=undo]').disabled = !undo.length;
@@ -174,14 +178,15 @@
       <span class="btns">${x.done ? '' : wait ? '<button data-a="got" class="g">пришли</button>' : '<button data-a="ck" title="Пришли">✓</button>'}<button data-a="addto" title="Трата из этого дохода">＋</button></span>
       ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
       <div class="deps">${(C.deps[x.id] || []).map(expHTML).join('')}</div>
-      <div class="left ${wait ? 'w' : left < 0 ? 'bad' : 'ok'}">${wait ? (used ? `ждут эти деньги: ${fmt(used)}` : 'пока не пришли — траты под ним не в плане') : left < 0 ? `не хватает ${fmt(-left)}` : used ? `свободно ${fmt(left)}` : 'всё свободно'}</div>
+      ${!wait && left < 0 ? `<div class="card exp gap" data-id="${x.id}" data-gap="1" title="Перетащи на другой доход — трата разделится на части"><span class="ck">!</span><span class="nm">не хватает · перетащи на другой доход</span><b>${fmt(-left)}</b></div>` : ''}
+      ${!wait && left < 0 ? '' : `<div class="left ${wait ? 'w' : left === 0 ? 'zero' : 'ok'}">${wait ? (used ? `ждут эти деньги: ${fmt(used)}` : 'пока не пришли — траты под ним не в плане') : left === 0 ? 'всё расписано' : `свободно ${fmt(left)}`}</div>`}
     </div>`;
   }
   function expHTML(x) {
     const d = parse(x.date), late = !x.done && d < TODAY, g = x.goal && goalById(x.goal);
     return `<div class="card exp${x.done ? ' done' : ''}${C.pending(x) ? ' pend' : ''}${late ? ' late' : ''}${g ? ' gl' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
       <span class="ck" data-a="ck">${x.done ? '✓' : ''}</span>
-      <span class="nm">${g ? '→ ' : ''}${esc(x.name || 'Трата')}${x.note ? `<small>${esc(x.note.split('\n')[0])}</small>` : ''}</span>
+      <span class="nm">${g ? '→ ' : ''}${esc(x.name || 'Трата')}${x.part && C.parts[x.part] > 1 ? '<i class="part">часть</i>' : ''}${x.note ? `<small>${esc(x.note.split('\n')[0])}</small>` : ''}</span>
       <span class="dt">${dShort(d)}</span><b>${fmt(x.amount)}</b></div>`;
   }
   function renderTiles() {
@@ -224,7 +229,36 @@
   function linkExp(e, inc) {
     if (e.src === inc.id) return;
     const moved = parse(e.date) < parse(inc.date);
+    const sib = e.part && S.items.find(y => y !== e && y.part === e.part && y.src === inc.id && !y.done && !e.done);
+    if (sib) { mutate(() => { sib.amount += e.amount; S.items = S.items.filter(y => y !== e); }, `${e.name}: части соединены — ${fmt(sib.amount)} из «${inc.name}»`); return; }
     mutate(() => { e.src = inc.id; if (moved) e.date = inc.date; }, `${e.name} — из «${inc.name}»${moved ? ', сдвинута на ' + dShort(parse(inc.date)) : ''}`);
+  }
+  // нехватка под доходом: последние траты (целиком или частью) переезжают на другой доход или в «без источника»
+  function coverGap(inc, target) {
+    if (target && target.id === inc.id) return;
+    let need = usedOf(inc.id) - inc.amount; if (need <= 0) return;
+    const total = need, deps = (C.deps[inc.id] || []).filter(e => !e.done).slice().reverse();
+    mutate(() => {
+      for (const e of deps) {
+        if (need <= 0) break;
+        const take = Math.min(need, e.amount); need -= take;
+        const date = target && parse(e.date) < parse(target.date) ? target.date : e.date;
+        const part = e.part || (e.part = 'p' + e.id);
+        const sib = S.items.find(y => y !== e && y.part === part && !y.done && (y.src || null) === (target ? target.id : null));
+        if (sib) sib.amount += take;
+        else if (take === e.amount) { e.src = target ? target.id : null; e.date = date; continue; }
+        else S.items.push({ ...clone(e), id: uid(), amount: take, src: target ? target.id : null, date, done: false, doneTs: 0 });
+        e.amount -= take;
+        if (e.amount <= 0) S.items = S.items.filter(y => y !== e);
+      }
+    }, `${fmt(total)} перенесено ${target ? 'на «' + target.name + '»' : 'в «без источника»'}`);
+  }
+  async function pickGap(inc) {
+    const need = usedOf(inc.id) - inc.amount;
+    const r = await modal('Не хватает ' + fmt(need), `<p>«${esc(inc.name)}» не покрывает траты под ним. Откуда взять ${fmt(need)}? Трата разделится на части.</p><label class="f">Из какого дохода<select name="s">${incOptions(null).replace('— без источника —', '— пока без источника —')}</select></label>`,
+      [{ t: 'Отмена', skip: true, v: null }, { t: 'Перенести', cls: 'primary', read: f => ({ s: f.s.value }) }]);
+    if (!r) return;
+    coverGap(inc, r.s ? byId(r.s) : null);
   }
   function looseExp(e, k) {
     const c = C.cols[k], d = parse(e.date), inside = d >= c.start && d <= c.end;
@@ -456,7 +490,7 @@
   board.addEventListener('pointerdown', e => {
     const card = e.target.closest('.card'); if (!card || e.button > 0) return;
     if (e.target.closest('button,[data-a=ck]')) return;
-    dg = { card, id: card.dataset.id, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', on: false, timer: null };
+    dg = { card, id: card.dataset.id, gap: !!card.dataset.gap, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', on: false, timer: null };
     if (dg.touch) { card.classList.add('press'); dg.timer = setTimeout(() => { if (dg) { startDrag(dg.x0, dg.y0); if (navigator.vibrate) navigator.vibrate(15); } }, 380); }
   });
   function startDrag(x, y) {
@@ -464,21 +498,21 @@
     const r = dg.card.getBoundingClientRect();
     const g = dg.card.cloneNode(true); g.classList.add('ghost'); g.style.width = r.width + 'px';
     dg.dx = x - r.left; dg.dy = y - r.top; dg.ghost = g; document.body.appendChild(g);
-    dg.card.classList.add('dragging'); document.body.classList.add('dragging', byId(dg.id).kind === 'inc' ? 'drag-inc' : 'drag-exp');
+    dg.card.classList.add('dragging'); document.body.classList.add('dragging', byId(dg.id).kind === 'inc' && !dg.gap ? 'drag-inc' : 'drag-exp');
     moveGhost(x, y);
   }
   function moveGhost(x, y) {
     dg.x = x; dg.y = y;
     dg.ghost.style.transform = `translate(${x - dg.dx}px,${y - dg.dy}px) rotate(1.5deg)`;
     board.querySelectorAll('.over').forEach(el => el.classList.remove('over'));
-    const t = dropTarget(x, y, dg.id); if (t) t.el.classList.add('over');
+    const t = dropTarget(x, y, dg.id, dg.gap); if (t) t.el.classList.add('over');
     autoScroll();
   }
-  function dropTarget(x, y, id) {
+  function dropTarget(x, y, id, gap) {
     const el = document.elementFromPoint(x, y); if (!el) return null;
     const it = byId(id); if (!it) return null;
     const col = el.closest('.col'); if (!col) return null;
-    if (it.kind === 'exp') {
+    if (it.kind === 'exp' || gap) {
       const inc = el.closest('.card.inc');
       if (inc && inc.dataset.id !== id) return { el: inc, inc: byId(inc.dataset.id) };
       const lz = el.closest('.loose'); return { el: lz || col.querySelector('.loose'), col: +col.dataset.col };
@@ -509,12 +543,13 @@
     if (!dg) return;
     const d = dg; dg = null; clearTimeout(d.timer); cancelAnimationFrame(asT);
     d.card.classList.remove('press', 'dragging');
-    if (!d.on) { if (!cancel && e && e.type === 'pointerup') onCardTap(d.card, e.target); return; }
+    if (!d.on) { if (!cancel && e && e.type === 'pointerup') { if (d.gap) pickGap(byId(d.id)); else onCardTap(d.card, e.target); } return; }
     d.ghost.remove(); document.body.classList.remove('dragging', 'drag-inc', 'drag-exp');
     board.querySelectorAll('.over').forEach(el => el.classList.remove('over'));
     if (cancel) return;
-    const t = dropTarget(d.x, d.y, d.id), it = byId(d.id); if (!t || !it) return;
-    if (it.kind === 'inc') moveIncTo(it, t.col);
+    const t = dropTarget(d.x, d.y, d.id, d.gap), it = byId(d.id); if (!t || !it) return;
+    if (d.gap) coverGap(it, t.inc || null);
+    else if (it.kind === 'inc') moveIncTo(it, t.col);
     else if (t.inc) linkExp(it, t.inc);
     else looseExp(it, t.col);
   }

@@ -68,28 +68,35 @@ button.icon { padding: 5px 9px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 9px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; touch-action: manipulation; }
 .card:hover { border-color: var(--line2); }
 /* доход: название и сумма, строка статуса с кнопками, комментарий, траты, итог */
-.card.inc { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm amt" "meta btns" "note note" "deps deps" "left left"; gap: 2px 6px; align-items: center; border-left: 3px solid var(--green); padding: 6px 7px 5px 8px; }
-.card.inc .nm { grid-area: nm; font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card.inc .amt { grid-area: amt; color: var(--green2); font-size: 13px; font-variant-numeric: tabular-nums; }
-.card.inc .meta { grid-area: meta; color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card.inc .btns { grid-area: btns; display: flex; gap: 3px; }
-.card.inc .note { grid-area: note; } .card.inc .deps { grid-area: deps; } .card.inc .left { grid-area: left; }
+.card.inc { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm amt" "meta btns" "note note" "deps deps" "gap gap" "left left"; gap: 2px 6px; align-items: center; border-left: 3px solid var(--green); padding: 6px 7px 5px 8px; }
+.card.inc > .nm { grid-area: nm; font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.inc > .amt { grid-area: amt; color: var(--green2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.card.inc > .meta { grid-area: meta; color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.inc > .btns { grid-area: btns; display: flex; gap: 3px; }
+.card.inc > .note { grid-area: note; } .card.inc > .gap { grid-area: gap; margin-top: 3px; } .card.inc > .deps { grid-area: deps; } .card.inc > .left { grid-area: left; }
 .card.inc.done { border-left-color: var(--green2); background: #fbfefc; }
 .card.inc.wait { border: 1.5px dashed #c4b5fd; border-left: 3px dashed var(--wait); background: var(--waitBg); }
 .card.inc.wait .amt { color: var(--wait); }
 .card.inc.late { border-color: #f3c2c5; border-left-color: var(--red); }
 .card.inc.late .meta { color: var(--red); }
 .card.inc.mini { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: none; gap: 6px; padding: 3px 7px 3px 8px; }
-.card.inc.mini .nm { grid-area: auto; font-weight: 500; color: var(--muted); }
-.card.inc.mini .meta { grid-area: auto; }
+.card.inc.mini > .nm { grid-area: auto; font-weight: 500; color: var(--muted); }
+.card.inc.mini > .meta { grid-area: auto; }
 .card.inc.mini b { color: var(--green2); font-weight: 600; font-variant-numeric: tabular-nums; }
 .btns button { padding: 0 7px; font-size: 11.5px; line-height: 20px; border-radius: 6px; }
 .btns button.g { background: var(--wait); border-color: var(--wait); color: #fff; }
 .card .note { color: var(--muted); font-size: 11px; white-space: pre-line; }
 .deps { display: grid; gap: 3px; margin-top: 2px; }
 .deps:empty { display: none; }
-.left { text-align: right; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.left.ok { color: var(--green2); } .left.w { color: var(--wait); font-weight: 500; }
+.card.inc > .left { justify-self: end; margin-top: 2px; padding: 1px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.left.ok { color: var(--green2); background: var(--greenBg); } .left.bad { background: #fdecec; } .left.w { color: var(--wait); font-weight: 500; padding: 0; }
+.left.zero { color: var(--muted); background: #f2f4f6; font-weight: 600; }
+/* «не хватает» — отдельная карточка: перетащи на другой доход, трата разделится */
+.card.exp.gap { border: 1.5px dashed #ef9fa4; background: #fff7f7; color: var(--red); cursor: grab; }
+.card.exp.gap .ck { border: 0; background: var(--red); color: #fff; font-weight: 800; font-size: 10px; }
+.card.exp.gap { grid-template-columns: 14px minmax(0, 1fr) auto; }
+.card.exp.gap .nm { font-size: 11px; }
+.part { display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #f1f3f6; color: var(--muted); font-size: 9.5px; font-weight: 600; vertical-align: 1px; }
 
 /* трата: кружок, название (+ комментарий), дата, сумма */
 .card.exp { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto; gap: 5px; align-items: center; padding: 4px 7px; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -118,7 +125,10 @@ body.drag-exp .loose.empty::after { content: "без источника"; color:
 .buy { padding: 4px 7px; border-radius: 8px; background: #edf9f7; color: var(--teal); font-size: 11px; }
 .addc { border: 1px dashed var(--line2); background: transparent; color: var(--faint); padding: 3px; font-size: 12px; }
 .addc:hover { color: var(--text); background: #fff; }
-.cf { margin-top: auto; display: flex; justify-content: space-between; gap: 8px; padding: 3px 3px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cf { display: grid; gap: 2px; padding: 6px 3px 2px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cf .fr { display: flex; justify-content: space-between; align-items: baseline; color: var(--text); font-weight: 600; font-size: 12px; }
+.cf .fr b { font-size: 15px; } .cf .fr b.ok { color: var(--green2); }
+.cf .sub { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 
 /* меню, тост, диалоги */
 .menu { position: fixed; z-index: 60; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 36px rgba(16, 24, 40, .16); padding: 4px; min-width: 240px; display: flex; flex-direction: column; }
@@ -188,7 +198,7 @@ dialog::backdrop { background: rgba(15, 20, 30, .35); }
   .col > :not(.ch) { margin: 0 8px; }
   .cf { padding: 4px 2px 0; }
   .card.inc { padding: 7px 8px 6px 9px; }
-  .card.inc .nm { font-size: 13.5px; } .card.inc .amt { font-size: 14px; }
+  .card.inc > .nm { font-size: 13.5px; } .card.inc > .amt { font-size: 14px; }
   .card.exp { grid-template-columns: 20px minmax(0, 1fr) auto auto; padding: 7px 8px; font-size: 13px; }
   .ck { width: 19px; height: 19px; font-size: 11px; }
   .btns button { padding: 2px 11px; font-size: 13px; line-height: 22px; }
