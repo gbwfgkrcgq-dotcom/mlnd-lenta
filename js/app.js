@@ -55,7 +55,11 @@
   const doUndo = () => { if (!undo.length) return; redo.push(JSON.stringify(S)); S = JSON.parse(undo.pop()); save(); render(); toast('Отменено'); };
   const doRedo = () => { if (!redo.length) return; undo.push(JSON.stringify(S)); S = JSON.parse(redo.pop()); save(); render(); };
   let toastT;
-  function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms || 2600); }
+  function toast(msg, ms, act) {
+    const t = $('toast'); t.textContent = msg;
+    if (act) { const b = document.createElement('button'); b.textContent = act.t; b.onclick = () => { t.classList.remove('on'); act.f(); }; t.appendChild(b); }
+    t.classList.toggle('act', !!act); t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms || 2600);
+  }
 
   const byId = id => S.items.find(x => x.id === id);
   const goalById = id => S.goals.find(g => g.id === id);
@@ -132,8 +136,14 @@
     C.cols.forEach(c => {
       const now = TODAY >= c.start && TODAY <= c.end;
       const looseSum = c.loose.filter(x => !x.done).reduce((s, x) => s + x.amount, 0);
-      out.push(`<section class="col${now ? ' now' : ''}" data-col="${c.k}">
-        <header class="ch"><div><b>${dShort(c.start)}</b> <span>— ${dShort(c.end)}</span>${now ? '<i>сейчас</i>' : ''}</div><span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span></header>`);
+      // итог окна для свёрнутого вида: сколько придёт, сколько уйдёт
+      const inSum = c.incs.reduce((s, x) => s + x.amount, 0);
+      const outs = c.incs.flatMap(x => C.deps[x.id] || []).concat(c.loose).filter(x => !x.done);
+      const outSum = outs.reduce((s, x) => s + x.amount, 0);
+      out.push(`<section class="col${now ? ' now' : ''}${isShut(c) ? ' shut' : ''}" data-col="${c.k}">
+        <header class="ch" data-tog="${c.k}"><span class="cd"><b>${dShort(c.start)}</b> <span>— ${dShort(c.end)}</span>${now ? '<i>сейчас</i>' : ''}</span>
+          <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
+          <span class="csum">${inSum ? `<em class="in">+${fmt(inSum)}</em>` : ''}${outSum ? `<em class="out">−${fmt(outSum)}</em>` : ''}<em>${outs.length ? outs.length + ' ' + plural(outs.length, 'трата', 'траты', 'трат') : 'трат нет'}</em>${c.loose.some(x => !x.done) ? '<em class="bad">есть без источника</em>' : ''}</span></header>`);
       c.incs.forEach(x => out.push(incHTML(x)));
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
       out.push(`<div class="loose${c.loose.length ? '' : ' empty'}" data-loose="${c.k}">${c.loose.length ? `<div class="lh">без источника${looseSum ? ' · ' + fmt(looseSum) : ''}</div>` : ''}${c.loose.map(expHTML).join('')}</div>`);
@@ -144,6 +154,14 @@
     document.querySelector('[data-top=undo]').disabled = !undo.length;
     document.querySelector('[data-top=redo]').disabled = !redo.length;
   }
+  const mq = window.matchMedia('(max-width: 700px)');
+  const plural = (n, a1, a2, a5) => (n % 10 === 1 && n % 100 !== 11 ? a1 : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? a2 : a5);
+  // на телефоне открыты два ближайших окна, остальные свёрнуты в строку с итогом; выбор запоминается
+  const isShut = c => { const v = (UI.shut || {})[iso(c.start)]; return v != null ? v : mq.matches && c.k >= 2; };
+  function toggleCol(k) {
+    const c = C.cols[k]; UI.shut = UI.shut || {}; UI.shut[iso(c.start)] = !isShut(c); saveUI();
+    const el = board.querySelector(`[data-col="${k}"]`); if (el) el.classList.toggle('shut', UI.shut[iso(c.start)]);
+  }
   function incHTML(x) {
     const wait = C.isWait(x), d = parse(x.date), late = !x.done && (wait ? parse(x.wait) < TODAY : d < TODAY);
     const used = usedOf(x.id), left = x.amount - used;
@@ -151,9 +169,9 @@
     if (x.done && !used) return `<div class="card inc done mini" data-id="${x.id}" title="${esc((x.cat ? x.cat + ' · ' : '') + (x.note || ''))}"><span class="nm">✓ ${esc(x.name || 'Доход')}</span><span class="meta">${dShort(d)}</span><b>+${fmt(x.amount)}</b></div>`;
     const st = x.done ? '✓ пришли' : wait ? (late ? 'должны были до ' : 'жду до ') + dShort(parse(x.wait)) : late ? 'не отмечен ✓' : dShort(d) + ', ' + WD[parts(d).wd];
     return `<div class="card inc${wait ? ' wait' : ''}${x.done ? ' done' : ''}${late ? ' late' : ''}" data-id="${x.id}">
-      <div class="r1"><span class="nm">${esc(x.name || 'Доход')}</span><b>+${fmt(x.amount)}</b></div>
-      <div class="r2"><span class="meta">${st}${x.cat && x.cat !== x.name ? ' · ' + esc(x.cat) : ''}</span>
-        <span class="btns">${x.done ? '' : wait ? '<button data-a="got" class="g">пришли</button>' : '<button data-a="ck" title="Пришли">✓</button>'}<button data-a="addto" title="Трата из этого дохода">＋</button></span></div>
+      <span class="nm">${esc(x.name || 'Доход')}</span><b class="amt">+${fmt(x.amount)}</b>
+      <span class="meta">${st}${x.cat && x.cat !== x.name ? ' · ' + esc(x.cat) : ''}</span>
+      <span class="btns">${x.done ? '' : wait ? '<button data-a="got" class="g">пришли</button>' : '<button data-a="ck" title="Пришли">✓</button>'}<button data-a="addto" title="Трата из этого дохода">＋</button></span>
       ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
       <div class="deps">${(C.deps[x.id] || []).map(expHTML).join('')}</div>
       <div class="left ${wait ? 'w' : left < 0 ? 'bad' : 'ok'}">${wait ? (used ? `ждут эти деньги: ${fmt(used)}` : 'пока не пришли — траты под ним не в плане') : left < 0 ? `не хватает ${fmt(-left)}` : used ? `свободно ${fmt(left)}` : 'всё свободно'}</div>
@@ -223,9 +241,12 @@
   const dlg = $('dlg');
   function modal(title, body, buttons, onOpen) {
     return new Promise(resolve => {
-      dlg.innerHTML = `<form method="dialog" class="dlg"><div class="dh">${title}<button type="button" class="x" aria-label="Закрыть">×</button></div><div class="db">${body}</div><div class="df">${buttons.map((b, i) => `<button type="submit" value="${i}" class="${b.cls || ''}" ${b.skip ? 'formnovalidate' : ''}>${b.t}</button>`).join('')}</div></form>`;
+      // отправляет форму (Enter, «Готово» на клавиатуре телефона) только главная кнопка;
+      // «Удалить» и «Отмена» — обычные кнопки, их нельзя нажать случайно с клавиатуры
+      dlg.innerHTML = `<form method="dialog" class="dlg"><div class="dh">${title}<button type="button" class="x" aria-label="Закрыть">×</button></div><div class="db">${body}</div><div class="df">${buttons.map((b, i) => `<button type="${b.skip ? 'button' : 'submit'}" value="${i}" class="${b.cls || ''}">${b.t}</button>`).join('')}</div></form>`;
       const f = dlg.firstChild; let res = null;
       f.querySelector('.x').onclick = () => dlg.close();
+      f.querySelectorAll('.df button[type=button]').forEach(btn => { btn.onclick = () => { res = buttons[+btn.value].v; dlg.close(); }; });
       f.addEventListener('submit', e => { const b = buttons[e.submitter ? +e.submitter.value : -1]; if (!b) return; if (b.check && !b.check(f)) { e.preventDefault(); return; } res = b.read ? b.read(f) : b.v; });
       dlg.onclose = () => resolve(res);
       if (onOpen) onOpen(f);
@@ -302,7 +323,8 @@
       if (!r) return; all = r.all;
     }
     const kill = new Set([x.id, ...(all ? later.map(y => y.id) : [])]);
-    mutate(() => { S.items = S.items.filter(y => !kill.has(y.id)); S.items.forEach(y => { if (kill.has(y.src)) y.src = null; }); }, 'Удалено' + (kill.size > 1 ? ': ' + kill.size : ''));
+    mutate(() => { S.items = S.items.filter(y => !kill.has(y.id)); S.items.forEach(y => { if (kill.has(y.src)) y.src = null; }); });
+    toast(`«${x.name}» удалено${kill.size > 1 ? ' (' + kill.size + ')' : ''}`, 6000, { t: 'Вернуть', f: doUndo });
   }
   async function gotMoney(x) {
     const r = await modal('Пришли: ' + esc(x.name), `<div class="two"><label class="f">Сколько<input name="a" value="${x.amount}" inputmode="decimal" required></label><label class="f">Когда<input name="d" type="date" value="${iso(TODAY)}" required></label></div>`,
@@ -401,7 +423,7 @@
   /* ---------- клики ---------- */
   document.querySelector('.top').addEventListener('click', e => {
     const b = e.target.closest('[data-top]'), t = e.target.closest('[data-act]');
-    if (t) { if (t.dataset.act === 'hand') editHand(); else if (t.dataset.act === 'hole') { const el = board.querySelector(`[data-col="${C.hole.k}"]`); if (el) el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } return; }
+    if (t) { if (t.dataset.act === 'hand') editHand(); else if (t.dataset.act === 'hole') { const el = board.querySelector(`[data-col="${C.hole.k}"]`); if (el) { if (el.classList.contains('shut')) toggleCol(C.hole.k); el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: mq.matches ? 'start' : 'nearest' }); } } return; }
     if (!b) return;
     const a = b.dataset.top;
     if (a === 'inc' || a === 'exp') edit(null, a); else if (a === 'goal') editGoal();
@@ -423,6 +445,8 @@
     else edit(x);
   }
   board.addEventListener('click', e => {
+    const tog = e.target.closest('[data-tog]');
+    if (tog && mq.matches) { toggleCol(+tog.dataset.tog); return; }
     const add = e.target.closest('[data-a=addc]');
     if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
   });
@@ -512,6 +536,7 @@
   setInterval(dayCheck, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) dayCheck(); });
 
+  mq.addEventListener('change', render);
   render();
   window.__lenta = { get S() { return S; }, get C() { return C; } };
 })();
