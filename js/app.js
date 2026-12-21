@@ -43,7 +43,27 @@
     s.items = (s.items || []).filter(x => x && x.id);
     s.goals = s.goals || [];
     s.onHand = s.onHand || { amount: 0, ts: 0 };
+    if (!s.pool) { poolMigrate(s); s.pool = true; }
     return s;
+  }
+  // Переход на «окно = котёл»: привязки к обычным доходам растворяются, к «жду»-доходам остаются.
+  // Куски одной траты в одном окне (еда 8 000 + 3 000 + 3 000) склеиваются обратно в одну строку.
+  function poolMigrate(s) {
+    const inc = {}; s.items.forEach(x => { if (x.kind === 'inc') inc[x.id] = x; });
+    const loosed = new Set();
+    s.items.forEach(x => { if (x.kind === 'exp' && x.src) { const i = inc[x.src]; if (!i || !(i.wait && !i.done)) { delete x.src; loosed.add(x.id); } } });
+    const pd = (s.settings.paydays || [10, 25]).map(Number).sort((p, q) => p - q);
+    const wkey = d => { const p = parts(parse(d)), le = pd.filter(q => q <= p.dd); return le.length ? (p.y * 12 + p.m) + '-' + le[le.length - 1] : (p.y * 12 + p.m - 1) + '-' + pd[pd.length - 1]; };
+    const groups = {};
+    s.items.forEach(x => {
+      if (x.kind !== 'exp' || x.done || x.src || !(x.part || loosed.has(x.id))) return;
+      const k = (x.part || (x.name || '').trim().toLowerCase()) + '|' + wkey(x.date) + '|' + (x.goal || '');
+      (groups[k] = groups[k] || []).push(x);
+    });
+    const drop = new Set();
+    Object.values(groups).forEach(g => { if (g.length < 2) return; g.sort((p, q) => p.date.localeCompare(q.date)); g.slice(1).forEach(y => { g[0].amount += y.amount; if (y.note && !g[0].note) g[0].note = y.note; drop.add(y.id); }); });
+    s.items = s.items.filter(x => !drop.has(x.id));
+    s.items.forEach(x => { if (x.part && !s.items.some(y => y !== x && y.part === x.part)) delete x.part; });
   }
   let S = normalize(safeJSON(localStorage.getItem(LS)) || clone(window.MLND2_SEED || { items: [] }));
   let UI = Object.assign({ months: S.settings.months || 6 }, safeJSON(localStorage.getItem(LSUI)) || {});
@@ -99,14 +119,15 @@
     const isWait = x => x.kind === 'inc' && x.wait && !x.done;
     const pending = x => x.kind === 'exp' && !x.done && x.src && incs[x.src] && isWait(incs[x.src]);
     const shown = x => !(x.done && parse(x.date) < first);
-    const view = cols.map(c => ({ ...c, incs: [], loose: [], life: 0 }));
+    const view = cols.map(c => ({ ...c, incs: [], exps: [], life: 0 }));
     S.items.forEach(x => {
       if (!shown(x)) return;
       const k = colOf(parse(x.date)); if (k < 0) return;
-      if (x.kind === 'inc') view[k].incs.push(x);
-      else if (!(x.src && incs[x.src])) view[k].loose.push(x);
+      (x.kind === 'inc' ? view[k].incs : view[k].exps).push(x);
     });
-    view.forEach(c => { c.incs.sort((a, b) => a.date.localeCompare(b.date)); c.loose.sort((a, b) => a.date.localeCompare(b.date)); });
+    // в списке трат: сначала неоплаченные по дате, ждущие денег — в конце, оплаченные — внизу
+    const rank = x => (x.done ? 2 : pending(x) ? 1 : 0);
+    view.forEach(c => { c.incs.sort((a, b) => a.date.localeCompare(b.date)); c.exps.sort((a, b) => rank(a) - rank(b) || a.date.localeCompare(b.date)); });
     // на руках: последняя сверка + всё, что отмечено ✓ после неё
     const base = S.onHand.amount + S.items.reduce((s, x) => s + (x.done && (x.doneTs || 0) > S.onHand.ts ? (x.kind === 'inc' ? x.amount : -x.amount) : 0), 0);
     const lpd = lifePerDay();
@@ -115,6 +136,15 @@
       const E = c.end;
       c.life = lpd * Math.max(0, E - Math.max(c.start, TODAY) + 1);
       c.bal = base + counted.reduce((s, x) => s + (parse(x.date) <= E ? (x.kind === 'inc' ? x.amount : -x.amount) : 0), 0) - lpd * Math.max(0, E - TODAY + 1);
+    });
+    // котёл окна: в текущем окне — то, что на руках, плюс точные доходы, которые ещё придут; дальше — точные доходы окна
+    view.forEach(c => {
+      c.sure = c.incs.filter(x => !x.done && !isWait(x)).reduce((s, x) => s + x.amount, 0);
+      c.waitIn = c.incs.filter(isWait).reduce((s, x) => s + x.amount, 0);
+      c.hand = c.k === 0 ? base : 0;
+      c.spend = c.exps.filter(x => !x.done && !pending(x)).reduce((s, x) => s + x.amount, 0);
+      c.waitSpend = c.exps.filter(x => pending(x)).reduce((s, x) => s + x.amount, 0);
+      c.free = c.hand + c.sure - c.spend - c.life;
     });
     const hole = view.find(c => c.bal < 0);
     const waitSum = S.items.filter(isWait).reduce((s, x) => s + x.amount, 0);
@@ -138,24 +168,21 @@
     const out = [];
     C.cols.forEach(c => {
       const now = TODAY >= c.start && TODAY <= c.end;
-      const looseSum = c.loose.filter(x => !x.done).reduce((s, x) => s + x.amount, 0);
-      // итог окна для свёрнутого вида: сколько придёт, сколько уйдёт
-      const inSum = c.incs.reduce((s, x) => s + x.amount, 0);
-      const outs = c.incs.flatMap(x => C.deps[x.id] || []).concat(c.loose).filter(x => !x.done);
-      const outSum = outs.reduce((s, x) => s + x.amount, 0);
+      const outs = c.exps.filter(x => !x.done);
       out.push(`<section class="col${now ? ' now' : ''}${isShut(c) ? ' shut' : ''}" data-col="${c.k}">
         ${graphHTML(c.k)}
         <header class="ch" data-tog="${c.k}"><span class="cd"><b>${dShort(c.start)}</b> <span>— ${dShort(c.end)}</span>${now ? '<i>сейчас</i>' : ''}</span>
           <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
-          <span class="csum">${inSum ? `<em class="in">+${fmt(inSum)}</em>` : ''}${outSum ? `<em class="out">−${fmt(outSum)}</em>` : ''}<em>${outs.length ? outs.length + ' ' + plural(outs.length, 'трата', 'траты', 'трат') : 'трат нет'}</em>${c.loose.some(x => !x.done) ? '<em class="bad">есть без источника</em>' : ''}</span></header>`);
-      c.incs.forEach(x => out.push(incHTML(x)));
+          <span class="csum">${c.sure ? `<em class="in">+${fmt(c.sure)}</em>` : ''}${c.waitIn ? `<em class="w">жду ${fmt(c.waitIn)}</em>` : ''}${c.spend ? `<em class="out">−${fmt(c.spend)}</em>` : ''}<em class="${c.free < 0 ? 'bad' : ''}">${c.free < 0 ? 'не хватает ' + fmt(-c.free) : 'свободно ' + fmt(c.free)}</em></span></header>`);
+      // доходы окна — полосой наверху
+      out.push(`<div class="istrip">${c.incs.map(incHTML).join('') || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
+      out.push(`<div class="pool">${c.hand ? `<span>на руках ${sfmt(c.hand)}</span>` : ''}<span>${c.hand ? '+ придёт' : 'точно'} <b>${fmt(c.sure)}</b></span>${c.waitIn ? `<span class="w">жду ${fmt(c.waitIn)}</span>` : ''}</div>`);
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
-      out.push(`<div class="loose${c.loose.length ? '' : ' empty'}" data-loose="${c.k}">${c.loose.length ? `<div class="lh">без источника${looseSum ? ' · ' + fmt(looseSum) : ''}</div>` : ''}${c.loose.map(expHTML).join('')}</div>`);
+      // траты окна — общий список, платятся из котла
+      out.push(`<div class="exps${c.exps.length ? '' : ' empty'}" data-exps="${c.k}">${c.exps.length ? `<div class="lh">траты · ${fmt(c.spend)}${c.waitSpend ? ` <span class="w">+ ждут денег ${fmt(c.waitSpend)}</span>` : ''}</div>` : ''}${c.exps.map(expHTML).join('')}</div>`);
       out.push(`<button class="addc" data-a="addc" data-col="${c.k}">＋ в это окно</button>`);
-      // свободно в окне: что осталось от доходов окна после трат под ними (пришедшие без трат — уже потрачены), минус еда и бензин
-      const wf = c.incs.filter(x => !C.isWait(x) && (!x.done || usedOf(x.id))).reduce((s, x) => s + x.amount - usedOf(x.id), 0) - c.life;
-      out.push(`<footer class="cf"><div class="fr"><span>свободно в окне</span><b class="${wf < 0 ? 'bad' : 'ok'}">${sfmt(wf)}</b></div>
-        <div class="sub">${c.life ? `<span title="Еда и бензин считаются сами: ${fmt(lifePerDay())} в день · выключить — Ещё → Настройки">еда и бензин −${fmt(c.life)}</span>` : ''}${looseSum ? `<span class="bad">без источника −${fmt(looseSum)}</span>` : ''}<span class="${c.bal < 0 ? 'bad' : ''}">остаток ${sfmt(c.bal)}</span></div></footer></section>`);
+      out.push(`<footer class="cf"><div class="fr"><span>${c.free < 0 ? 'не хватает в окне' : 'свободно в окне'}</span><b class="${c.free < 0 ? 'bad' : 'ok'}">${c.free < 0 ? fmt(-c.free) : fmt(c.free)}</b></div>
+        <div class="sub">${c.life ? `<span title="Еда и бензин считаются сами: ${fmt(lifePerDay())} в день">еда и бензин −${fmt(c.life)}</span>` : ''}<span class="${c.bal < 0 ? 'bad' : ''}">остаток ${sfmt(c.bal)}</span></div></footer></section>`);
     });
     board.innerHTML = out.join('');
     document.querySelector('[data-top=undo]').disabled = !undo.length;
@@ -171,25 +198,19 @@
   }
   function incHTML(x) {
     const wait = C.isWait(x), d = parse(x.date), late = !x.done && (wait ? parse(x.wait) < TODAY : d < TODAY);
-    const used = usedOf(x.id), left = x.amount - used;
-    // пришедший доход, под которым ничего нет, — одной строкой
-    if (x.done && !used) return `<div class="card inc done mini" data-id="${x.id}" title="${esc((x.cat ? x.cat + ' · ' : '') + (x.note || ''))}"><span class="nm">✓ ${esc(x.name || 'Доход')}</span><span class="meta">${dShort(d)}</span><b>+${fmt(x.amount)}</b></div>`;
+    const deps = (C.deps[x.id] || []).filter(e => !e.done);
     const st = x.done ? '✓ пришли' : wait ? (late ? 'должны были до ' : 'жду до ') + dShort(parse(x.wait)) : late ? 'не отмечен ✓' : dShort(d) + ', ' + WD[parts(d).wd];
-    return `<div class="card inc${wait ? ' wait' : ''}${x.done ? ' done' : ''}${late ? ' late' : ''}" data-id="${x.id}">
-      <span class="nm">${esc(x.name || 'Доход')}</span><b class="amt">+${fmt(x.amount)}</b>
-      <span class="meta">${st}${x.cat && x.cat !== x.name ? ' · ' + esc(x.cat) : ''}</span>
-      <span class="btns">${x.done ? '' : wait ? '<button data-a="got" class="g">пришли</button>' : '<button data-a="ck" title="Пришли">✓</button>'}<button data-a="addto" title="Трата из этого дохода">＋</button></span>
-      ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
-      <div class="deps">${(C.deps[x.id] || []).map(expHTML).join('')}</div>
-      ${!wait && left < 0 ? `<div class="card exp gap" data-id="${x.id}" data-gap="1" title="Перетащи на другой доход — трата разделится на части"><span class="ck">!</span><span class="nm">не хватает · перетащи на другой доход</span><b>${fmt(-left)}</b></div>` : ''}
-      ${!wait && left < 0 ? '' : `<div class="left ${wait ? 'w' : left === 0 ? 'zero' : 'ok'}">${wait ? (used ? `ждут эти деньги: ${fmt(used)}` : 'пока не пришли — траты под ним не в плане') : left === 0 ? 'всё расписано' : `свободно ${fmt(left)}`}</div>`}
+    return `<div class="card inc${wait ? ' wait' : ''}${x.done ? ' done' : ''}${late ? ' late' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
+      <span class="nm">${esc(x.name || 'Доход')}</span><b class="amt">${wait ? '~' : '+'}${fmt(x.amount)}</b>
+      <span class="meta">${st}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
+      <span class="btns">${x.done ? '' : wait ? '<button data-a="got" class="g">пришли</button>' : '<button data-a="ck" title="Пришли">✓</button>'}</span>
     </div>`;
   }
   function expHTML(x) {
     const d = parse(x.date), late = !x.done && d < TODAY, g = x.goal && goalById(x.goal);
     return `<div class="card exp${x.done ? ' done' : ''}${C.pending(x) ? ' pend' : ''}${late ? ' late' : ''}${g ? ' gl' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
       <span class="ck" data-a="ck">${x.done ? '✓' : ''}</span>
-      <span class="nm">${g ? '→ ' : ''}${esc(x.name || 'Трата')}${x.part && C.parts[x.part] > 1 ? '<i class="part">часть</i>' : ''}${x.note ? `<small>${esc(x.note.split('\n')[0])}</small>` : ''}</span>
+      <span class="nm">${g ? '→ ' : ''}${esc(x.name || 'Трата')}${x.src && C.incs[x.src] ? `<i class="part${C.pending(x) ? ' w' : ''}">${C.pending(x) ? 'ждёт' : 'из'}: ${esc(C.incs[x.src].name)}</i>` : ''}${x.note ? `<small>${esc(x.note.split('\n')[0])}</small>` : ''}</span>
       <span class="dt">${dShort(d)}</span><b>${fmt(x.amount)}</b></div>`;
   }
   function renderTiles() {
@@ -252,7 +273,7 @@
     const moved = parse(e.date) < parse(inc.date);
     const sib = e.part && S.items.find(y => y !== e && y.part === e.part && y.src === inc.id && !y.done && !e.done);
     if (sib) { mutate(() => { sib.amount += e.amount; S.items = S.items.filter(y => y !== e); }, `${e.name}: части соединены — ${fmt(sib.amount)} из «${inc.name}»`); return; }
-    mutate(() => { e.src = inc.id; if (moved) e.date = inc.date; }, `${e.name} — из «${inc.name}»${moved ? ', сдвинута на ' + dShort(parse(inc.date)) : ''}`);
+    mutate(() => { e.src = inc.id; if (moved) e.date = inc.date; }, `${e.name} — ждёт «${inc.name}»${moved ? ', сдвинута на ' + dShort(parse(inc.date)) : ''}${C.isWait(inc) ? ': пока не придут, не в плане' : ''}`);
   }
   // нехватка под доходом: последние траты (целиком или частью) переезжают на другой доход или в «без источника»
   function coverGap(inc, target) {
@@ -284,7 +305,8 @@
   function looseExp(e, k) {
     const c = C.cols[k], d = parse(e.date), inside = d >= c.start && d <= c.end;
     if (!e.src && inside) return;
-    mutate(() => { e.src = null; if (!inside) e.date = iso(Math.max(c.start, Math.min(c.end, TODAY > c.start && TODAY <= c.end ? TODAY : c.start))); }, `${e.name} — без источника${inside ? '' : ', ' + dShort(parse(e.date))}`);
+    const nd = inside ? d : Math.max(c.start, Math.min(c.end, TODAY > c.start && TODAY <= c.end ? TODAY : c.start));
+    mutate(() => { e.src = null; e.date = iso(nd); }, `${e.name} — ${inside ? 'из общего котла окна' : 'на ' + dShort(nd)}`);
   }
   function toggleDone(x) {
     const was = !!x.done;
@@ -312,7 +334,7 @@
   const cats = () => [...new Set(S.items.map(x => x.cat).filter(Boolean))].sort();
   function incOptions(sel, minD) {
     const list = S.items.filter(x => x.kind === 'inc' && parse(x.date) >= C.first && parse(x.date) <= C.lastEnd).sort((a, b) => a.date.localeCompare(b.date));
-    return '<option value="">— без источника —</option>' + list.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${dShort(parse(x.date))} · ${esc(x.name)} ${C.isWait(x) ? '~' : '+'}${fmt(x.amount)}${minD != null && parse(x.date) > minD ? ' (трата сдвинется)' : ''}</option>`).join('');
+    return '<option value="">— из общего котла окна —</option>' + list.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${dShort(parse(x.date))} · ${esc(x.name)} ${C.isWait(x) ? '~' : '+'}${fmt(x.amount)}${minD != null && parse(x.date) > minD ? ' (трата сдвинется)' : ''}</option>`).join('');
   }
 
   // редактор карточки: новая (kind, defaults) или существующая
@@ -327,7 +349,7 @@
       <label class="f">${inc ? 'Когда придут' : 'Когда платить'}<input name="date" type="date" value="${it.date}" required></label></div>
       ${inc ? `<label class="chk"><input type="checkbox" name="w"${it.wait ? ' checked' : ''}> Точной даты нет — жду до <input name="wait" type="date" value="${it.wait || iso(parse(it.date) + 10)}"></label>
         <p class="hint">Пока не пришли, этот доход и траты под ним не входят в план. Пришли — жми «пришли».</p>`
-      : `<label class="f">Из какого дохода<select name="src">${incOptions(it.src)}</select></label>
+      : `<label class="f">Ждёт конкретный доход <small>(обычно не нужно — трата платится из общего котла окна)</small><select name="src">${incOptions(it.src)}</select></label>
         ${S.goals.length ? `<label class="f">В копилку<select name="goal"><option value="">—</option>${S.goals.map(g => `<option value="${g.id}"${g.id === it.goal ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>` : ''}`}
       <label class="f">Статья <small>(для себя, необязательно)</small><input name="cat" value="${esc(it.cat || '')}" list="dlCats" autocomplete="off" placeholder="${inc ? 'Долги, Темки, Зарплата' : 'Здоровье, Тачка'}"></label>
       <datalist id="dlCats">${cats().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
@@ -430,8 +452,8 @@
       for (const x of pick) {
         if (left <= 0) break;
         const put = Math.min(r.a, left); left -= put;
-        const ex = S.items.find(y => y.goal === g.id && y.src === x.id && !y.done);
-        if (ex) ex.amount += put; else S.items.push({ id: uid(), kind: 'exp', name: g.name, cat: 'Копилка', amount: put, date: x.date, src: x.id, goal: g.id, note: '' });
+        const ex = S.items.find(y => y.goal === g.id && y.date === x.date && !y.done);
+        if (ex) ex.amount += put; else S.items.push({ id: uid(), kind: 'exp', name: g.name, cat: 'Копилка', amount: put, date: x.date, src: null, goal: g.id, note: '' });
       }
     }, `«${g.name}»: по ${fmt(r.a)} с ${pick.length} доходов`);
   }
@@ -537,7 +559,7 @@
     if (it.kind === 'exp' || gap) {
       const inc = el.closest('.card.inc');
       if (inc && inc.dataset.id !== id) return { el: inc, inc: byId(inc.dataset.id) };
-      const lz = el.closest('.loose'); return { el: lz || col.querySelector('.loose'), col: +col.dataset.col };
+      return { el: el.closest('.exps') || col.querySelector('.exps'), col: +col.dataset.col };
     }
     return { el: col, col: +col.dataset.col };
   }

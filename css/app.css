@@ -134,6 +134,22 @@ body.drag-exp .loose.empty::after { content: "без источника"; color:
 .cf .fr b { font-size: 15px; } .cf .fr b.ok { color: var(--green2); }
 .cf .sub { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 
+/* окно = котёл: доходы полосой, под ними итог котла, ниже общий список трат */
+.istrip { display: grid; gap: 4px; }
+.card.inc { grid-template-areas: "nm amt" "meta btns"; padding: 5px 7px 5px 8px; }
+.card.inc.done { opacity: .75; }
+.card.inc > .meta .dw { color: var(--wait); }
+.noinc { color: var(--faint); font-size: 11px; padding: 6px 2px; border: 1px dashed var(--line2); border-radius: 9px; text-align: center; }
+.pool { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 1px 3px 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pool b { color: var(--green2); } .pool .w, .lh .w, .csum .w { color: var(--wait); }
+.exps { display: grid; gap: 3px; padding: 5px; border-radius: 9px; background: #f8f9fb; border: 1px solid var(--line); }
+.exps .lh { color: var(--muted); font-weight: 600; }
+.exps.empty { padding: 0; border: 0; background: none; }
+body.drag-exp .exps.empty { min-height: 32px; border: 1.5px dashed var(--line2); }
+body.drag-exp .exps.empty::after { content: "сюда — в это окно"; color: var(--faint); font-size: 11px; text-align: center; padding: 6px; }
+.exps.over { outline: 2.5px solid #22c55e; outline-offset: 1px; background: #f1fbf4; }
+.part.w { background: #f1edff; color: var(--wait); }
+
 /* меню, тост, диалоги */
 .menu { position: fixed; z-index: 60; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 36px rgba(16, 24, 40, .16); padding: 4px; min-width: 240px; display: flex; flex-direction: column; }
 .menu[hidden] { display: none; }
