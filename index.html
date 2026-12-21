@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>3MLND · лента</title>
+<meta name="claude:search" content="Личный план денег лентой: колонки — платёжные окна от зарплаты до зарплаты (10 и 25 число), в них карточки доходов с конкретными названиями, под каждым доходом траты, которые из него оплачиваются. Карточки перетаскиваются с даты на дату и между доходами, есть плавающие доходы «жду до», копилки к сроку, комментарии и остаток на месяцы вперёд.">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">3</span>MLND <small>лента</small></div>
+  <div class="acts">
+    <button data-top="inc" class="primary">＋ доход</button>
+    <button data-top="exp">＋ трата</button>
+    <button data-top="goal">＋ копилка</button>
+    <span class="sp"></span>
+    <button data-top="undo" class="icon" title="Отменить (⌘Z)">↶</button>
+    <button data-top="redo" class="icon" title="Повторить (⇧⌘Z)">↷</button>
+    <button data-top="today" title="К текущему окну">Сегодня</button>
+    <button data-top="more" title="Ещё">Ещё ▾</button>
+  </div>
+  <div id="tiles" class="tiles"></div>
+</header>
+<div id="goals" class="goals"></div>
+<div id="spark" class="spark"></div>
+<main id="board" class="board"></main>
+
+<div id="menu" class="menu" hidden></div>
+<div id="toast" class="toast"></div>
+<dialog id="dlg"></dialog>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+
+<!-- локально данные лежат в js/data.js; на сайте его нет — там зашифрованная копия и экран пароля -->
+<script src="js/data.js"></script>
+<script src="js/data.enc.js"></script>
+<script src="js/lock.js"></script>
+</body>
+</html>
