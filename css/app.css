@@ -46,13 +46,17 @@ button.icon { padding: 5px 9px; }
 .gs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 11.5px; }
 .gs span:first-child { flex: 1; } .gs button { padding: 2px 9px; font-size: 11.5px; }
 .goal .note { color: var(--muted); font-size: 11px; margin-top: 4px; white-space: pre-line; }
-.spark { padding: 8px 14px 0; position: relative; }
-.spark svg { display: block; width: 100%; height: 54px; overflow: visible; }
-.spark polyline { fill: none; stroke: #22c55e; stroke-width: 2; vector-effect: non-scaling-stroke; }
-.spark line.zero { stroke: #e3a2a5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
-.spark circle { fill: #22c55e; } .spark circle.neg { fill: var(--red); }
-.spark span { position: absolute; right: 16px; top: 4px; font-size: 10px; color: var(--faint); }
-
+.cg { position: relative; height: 48px; margin: 0 0 2px; cursor: pointer; border-radius: 8px; }
+.cg:hover { background: #f0f2f5; }
+.cg svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cg polyline { fill: none; stroke: #22c55e; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.cg .area { fill: rgba(34, 197, 94, .08); }
+.cg.neg .area { fill: rgba(208, 52, 60, .09); }
+.cg .zero { stroke: #e3a2a5; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.cg .dot { position: absolute; left: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: #22c55e; border: 2px solid #fff; box-shadow: 0 0 0 1px #22c55e; }
+.cg.neg .dot { background: var(--red); box-shadow: 0 0 0 1px var(--red); }
+.cg .cgv { position: absolute; left: 0; right: 0; text-align: center; font-size: 10.5px; font-weight: 700; color: var(--green2); font-variant-numeric: tabular-nums; pointer-events: none; }
+.cg.neg .cgv { color: var(--red); }
 /* доска: окна колонками (Flexbox по горизонтали), карточки — CSS Grid */
 .board { display: flex; gap: 10px; align-items: stretch; min-height: calc(100vh - 200px); overflow-x: auto; padding: 10px 12px 60px; scroll-snap-type: x proximity; }
 .col { flex: none; width: 238px; display: flex; flex-direction: column; gap: 6px; scroll-snap-align: start; border-radius: 10px; padding: 3px; margin: -3px; transition: background .12s; }
@@ -180,7 +184,7 @@ dialog::backdrop { background: rgba(15, 20, 30, .35); }
   .tile b { font-size: 15px; } .tile small { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .goals { grid-auto-flow: column; grid-auto-columns: 82%; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x mandatory; padding: 8px 10px 0; scrollbar-width: none; }
   .goal { scroll-snap-align: start; padding: 8px 10px; }
-  .spark { padding: 6px 10px 0; } .spark svg { height: 36px; } .spark span { display: none; }
+  .cg { display: none; }
   .board { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-height: 0; overflow: visible; padding: 8px 10px calc(76px + env(safe-area-inset-bottom)); }
   .col { width: auto; margin: 0; padding: 0 0 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; gap: 6px; }
   .col.now { border-color: #f6d77d; }

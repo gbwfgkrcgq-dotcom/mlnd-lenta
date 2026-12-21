@@ -37,7 +37,9 @@
 
   /* ---------- данные ---------- */
   function normalize(s) {
-    s.settings = Object.assign({ paydays: [10, 25], foodPerDay: 500, fuelPerWeek: 2400, life: true, months: 6 }, s.settings || {});
+    s.settings = Object.assign({ paydays: [10, 25], foodPerDay: 500, fuelPerWeek: 2400, life: false, months: 6 }, s.settings || {});
+    // еду и бензин теперь вписываешь сам тратами — авторасчёт выключен (включить можно в настройках)
+    if (!s.settings.lifeManual) { s.settings.life = false; s.settings.lifeManual = true; }
     s.items = (s.items || []).filter(x => x && x.id);
     s.goals = s.goals || [];
     s.onHand = s.onHand || { amount: 0, ts: 0 };
@@ -132,7 +134,7 @@
   const board = $('board');
   function render() {
     compute();
-    renderTiles(); renderGoals(); renderSpark();
+    renderTiles(); renderGoals();
     const out = [];
     C.cols.forEach(c => {
       const now = TODAY >= c.start && TODAY <= c.end;
@@ -142,6 +144,7 @@
       const outs = c.incs.flatMap(x => C.deps[x.id] || []).concat(c.loose).filter(x => !x.done);
       const outSum = outs.reduce((s, x) => s + x.amount, 0);
       out.push(`<section class="col${now ? ' now' : ''}${isShut(c) ? ' shut' : ''}" data-col="${c.k}">
+        ${graphHTML(c.k)}
         <header class="ch" data-tog="${c.k}"><span class="cd"><b>${dShort(c.start)}</b> <span>— ${dShort(c.end)}</span>${now ? '<i>сейчас</i>' : ''}</span>
           <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
           <span class="csum">${inSum ? `<em class="in">+${fmt(inSum)}</em>` : ''}${outSum ? `<em class="out">−${fmt(outSum)}</em>` : ''}<em>${outs.length ? outs.length + ' ' + plural(outs.length, 'трата', 'траты', 'трат') : 'трат нет'}</em>${c.loose.some(x => !x.done) ? '<em class="bad">есть без источника</em>' : ''}</span></header>`);
@@ -208,14 +211,32 @@
         ${g.note ? `<div class="note">${esc(g.note)}</div>` : ''}</div>`;
     }).join('');
   }
-  // линия остатка по концам окон
-  function renderSpark() {
-    const cs = C.cols, n = cs.length; if (n < 2) { $('spark').innerHTML = ''; return; }
-    const W = 1000, H = 54, vals = cs.map(c => c.bal), mx = Math.max(0, ...vals), mn = Math.min(0, ...vals), rng = mx - mn || 1;
-    const X = k => 8 + k * (W - 16) / (n - 1), Y = v => 6 + (mx - v) / rng * (H - 12);
-    const pts = vals.map((v, k) => X(k).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ');
-    const dots = vals.map((v, k) => `<circle cx="${X(k).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${v < 0 ? 3.5 : 2.5}" class="${v < 0 ? 'neg' : ''}"><title>${dShort(cs[k].end)}: ${sfmt(v)}</title></circle>`).join('');
-    $('spark').innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" class="zero"/><polyline points="${pts}"/>${dots}</svg><span>остаток по окнам · ${dShort(cs[0].start)} — ${dShort(C.lastEnd)}</span>`;
+  // линия остатка над колонками: точка — остаток к концу окна, к соседям линия идёт до края колонки
+  function graphHTML(k) {
+    const cs = C.cols, v = cs[k].bal, prev = k ? cs[k - 1].bal : v, next = k + 1 < cs.length ? cs[k + 1].bal : v;
+    // шкала сжата логарифмом: видно и ±10 тысяч, и сотни тысяч, одна большая сумма не сплющит линию
+    const T = x => Math.sign(x) * Math.log1p(Math.abs(x) / 1000);
+    const vals = cs.map(c => T(c.bal)), mx = Math.max(0, ...vals), mn = Math.min(0, ...vals), rng = mx - mn || 1;
+    const Y = x => (4 + (mx - T(x)) / rng * 40).toFixed(1); // 0..48 по высоте
+    const y0 = Y(0), yl = Y((prev + v) / 2), yc = Y(v), yr = Y((v + next) / 2);
+    const neg = v < 0;
+    return `<div class="cg${neg ? ' neg' : ''}" data-cg="${k}" title="Остаток к ${dShort(cs[k].end)}: ${sfmt(v)} ₽ — нажми, чтобы увидеть, из чего он">
+      <svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true">
+        <path class="area" d="M-6 ${y0} L-6 ${yl} L50 ${yc} L106 ${yr} L106 ${y0} Z"/>
+        <line class="zero" x1="-6" x2="106" y1="${y0}" y2="${y0}"/>
+        <polyline points="-6,${yl} 50,${yc} 106,${yr}"/>
+      </svg>
+      <i class="dot" style="top:${(yc / 48 * 100).toFixed(1)}%"></i>
+      <span class="cgv" style="${+yc > 26 ? 'top:2px' : 'bottom:2px'}">${sfmt(v)}</span>
+    </div>`;
+  }
+  // нажатие на график: из чего сложился остаток окна
+  function explainCol(k) {
+    const c = C.cols[k], prevBal = k ? C.cols[k - 1].bal : C.base;
+    const inn = S.items.filter(x => x.kind === 'inc' && !x.done && !C.isWait(x) && parse(x.date) >= (k ? c.start : -1e9) && parse(x.date) <= c.end);
+    const out = S.items.filter(x => x.kind === 'exp' && !x.done && !C.pending(x) && parse(x.date) >= (k ? c.start : -1e9) && parse(x.date) <= c.end);
+    const si = inn.reduce((s, x) => s + x.amount, 0), so = out.reduce((s, x) => s + x.amount, 0);
+    toast(`${k ? 'Было ' + sfmt(prevBal) : 'На руках ' + sfmt(C.base)} · придёт +${fmt(si)} · уйдёт −${fmt(so)}${c.life ? ' · еда и бензин −' + fmt(c.life) : ''} → к ${dShort(c.end)} останется ${sfmt(c.bal)}`, 7000);
   }
 
   /* ---------- действия ---------- */
@@ -479,6 +500,7 @@
     else edit(x);
   }
   board.addEventListener('click', e => {
+    const cg = e.target.closest('[data-cg]'); if (cg) { explainCol(+cg.dataset.cg); return; }
     const tog = e.target.closest('[data-tog]');
     if (tog && mq.matches) { toggleCol(+tog.dataset.tog); return; }
     const add = e.target.closest('[data-a=addc]');

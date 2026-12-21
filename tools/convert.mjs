@@ -44,7 +44,7 @@ for (const r of S.rows) if (r.links) for (const k of Object.keys(r.links)) { con
 items.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === 'inc' ? -1 : 1));
 const seed = {
   version: 1, source: 'перенос из 3MLND ' + M.iso(TODAY),
-  settings: { paydays, foodPerDay: S.settings.foodPerDay || 500, fuelPerWeek: S.settings.fuelPerWeek || 2400, life: true, months: 6 },
+  settings: { paydays, foodPerDay: S.settings.foodPerDay || 500, fuelPerWeek: S.settings.fuelPerWeek || 2400, life: false, lifeManual: true, months: 6 },
   onHand: { amount: C.kpi.live.onHand, ts: Date.now() },
   items, goals: []
 };
