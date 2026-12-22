@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>3MLND · лента</title>
-<meta name="claude:search" content="Личный план денег лентой: колонки — платёжные окна от зарплаты до зарплаты (10 и 25 число), в них карточки доходов с конкретными названиями, под каждым доходом траты, которые из него оплачиваются. Карточки перетаскиваются с даты на дату и между доходами, есть плавающие доходы «жду до», копилки к сроку, комментарии и остаток на месяцы вперёд.">
+<meta name="claude:search" content="Личный план денег лентой: колонки — платёжные окна от зарплаты до зарплаты (10 и 25 число), в каждом доходы, возможные деньги, траты и итог «было, придёт, траты, останется». Щит обязательных платежей, копилки, дневная и ночная тема, синхрон между устройствами.">
+<script src="js/theme.js"></script>
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -13,15 +14,16 @@
 <header class="top">
   <div class="brand"><span class="logo">3</span>MLND <small>лента</small></div>
   <button data-top="sync" class="syncb off" title="Синхрон между устройствами">☁ синхрон</button>
+  <button data-top="theme" class="icon" title="Тема: день или ночь" aria-label="Тема: день или ночь"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg></button>
   <div class="acts">
     <button data-top="inc" class="primary">＋ доход</button>
     <button data-top="exp">＋ трата</button>
     <button data-top="goal">＋ копилка</button>
     <span class="sp"></span>
-    <button data-top="undo" class="icon" title="Отменить (⌘Z)">↶</button>
-    <button data-top="redo" class="icon" title="Повторить (⇧⌘Z)">↷</button>
+    <button data-top="undo" class="icon" title="Отменить (⌘Z)" aria-label="Отменить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5"/><path d="M4 10h10a5 5 0 0 1 0 10h-3"/></svg></button>
+    <button data-top="redo" class="icon" title="Повторить (⇧⌘Z)" aria-label="Повторить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5"/><path d="M20 10H10a5 5 0 0 0 0 10h3"/></svg></button>
     <button data-top="today" title="К текущему окну">Сегодня</button>
-    <button data-top="more" title="Ещё">Ещё ▾</button>
+    <button data-top="more" title="Ещё" aria-label="Ещё">Ещё ▾</button>
   </div>
   <div id="tiles" class="tiles"></div>
 </header>
@@ -29,7 +31,7 @@
 <main id="board" class="board"></main>
 
 <div id="menu" class="menu" hidden></div>
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
 <input type="file" id="fileIn" accept=".json,application/json" hidden>
 

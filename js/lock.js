@@ -26,16 +26,16 @@
   }
 
   const css = `body.locked>*:not(#lock){display:none!important}
-#lock{position:fixed;inset:0;display:grid;place-items:center;background:#f6f7f9;font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0f172a;padding:16px}
-#lock form{width:min(340px,100%);background:#fff;border-radius:16px;padding:28px 24px;box-shadow:0 10px 40px rgba(15,23,42,.1);display:flex;flex-direction:column;gap:12px}
-#lock .logo{font-size:44px;font-weight:900;line-height:1;background:linear-gradient(135deg,#0b0d12,#14532d 45%,#22c55e);-webkit-background-clip:text;background-clip:text;color:transparent;width:max-content}
+#lock{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--text);padding:16px}
+#lock form{width:min(340px,100%);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 24px;display:flex;flex-direction:column;gap:12px}
+#lock .logo{font-size:44px;font-weight:900;line-height:1;color:var(--green);width:max-content}
 #lock h1{margin:0 0 4px;font-size:18px}
-#lock input[type=password]{font-size:16px;padding:11px 12px;border:1px solid #dfe2e7;border-radius:10px;width:100%;box-sizing:border-box}
-#lock input[type=password]:focus{outline:2px solid #22c55e;border-color:transparent}
-#lock label{display:flex;gap:8px;align-items:center;color:#64748b;font-size:13px}
-#lock button{font-size:15px;font-weight:600;padding:11px;border:0;border-radius:10px;background:#16a34a;color:#fff;cursor:pointer}
+#lock input[type=password]{font-size:16px;padding:11px 12px;border:1px solid var(--line2);background:var(--field);color:var(--text);border-radius:10px;width:100%;box-sizing:border-box}
+#lock input[type=password]:focus{outline:2px solid var(--blueLine);border-color:transparent}
+#lock label{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px}
+#lock button{font-size:15px;font-weight:600;padding:11px;border:0;border-radius:10px;background:var(--btn);color:var(--onBtn);cursor:pointer}
 #lock button:disabled{opacity:.6;cursor:wait}
-#lock .err{color:#dc2626;font-size:13px;min-height:18px}`;
+#lock .err{color:var(--alarm);font-size:13px;min-height:18px}`;
 
   function showForm() {
     const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);

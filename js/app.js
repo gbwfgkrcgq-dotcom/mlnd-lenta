@@ -234,20 +234,21 @@
           <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
           <span class="csum">${c.sure ? `<em class="in">+${fmt(c.sure)}</em>` : ''}${c.spend ? `<em class="out">−${fmt(c.spend)}</em>` : ''}${c.potSum ? `<em class="w">~${fmt(c.potSum)}</em>` : ''}</span></header>`);
       // доходы окна — полосой наверху
-      out.push(`<div class="istrip">${c.incs.map(incHTML).join('') + c.pots.map(potHTML).join('') || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
+      out.push(`<div class="istrip">${c.incs.map(incHTML).join('') + potsHTML(c) || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
       // траты окна — общий список, платятся из котла
       // траты свёрнуты в строку — раскрываются по нажатию
       const op = isOpenExp(c), mustSum = c.exps.filter(x => x.must && !x.done).reduce((s, x) => s + x.amount, 0);
-      out.push(`<div class="exps${c.exps.length ? '' : ' empty'}${op ? ' open' : ' closed'}" data-exps="${c.k}">${c.exps.length ? `<button class="lh" data-ex="${c.k}">траты · ${fmt(c.spend)}<span class="n">${outs.length}</span>${mustSum ? `<span class="m">⛨ ${fmt(mustSum)}</span>` : ''}${c.waitSpend ? `<span class="w">ждут ${fmt(c.waitSpend)}</span>` : ''}<i class="chev">›</i></button>` : ''}${c.exps.map(expHTML).join('')}</div>`);
+      out.push(`<div class="exps${c.exps.length ? '' : ' empty'}${op ? ' open' : ' closed'}" data-exps="${c.k}">${c.exps.length ? `<button class="lh" data-ex="${c.k}" aria-expanded="${op}">Траты, ${outs.length}${mustSum ? `<span class="m" title="Обязательные">⛨ ${fmt(mustSum)}</span>` : ''}${c.waitSpend ? `<span class="w">ждут ${fmt(c.waitSpend)}</span>` : ''}<b>${c.spend ? '−' : ''}${fmt(c.spend)}</b><i class="chev" aria-hidden="true">›</i></button>` : ''}${c.exps.map(expHTML).join('')}</div>`);
       out.push(`<button class="addc" data-a="addc" data-col="${c.k}">＋ в это окно</button>`);
-      out.push(`<footer class="cf"><div class="calc"><span>${c.k ? 'было' : 'на руках'}</span><b class="${c.was < 0 ? 'bad' : ''}">${sfmt(c.was)}</b>
-        <span>придёт</span><b class="ok">+${fmt(c.sure)}</b><span>траты</span><b>−${fmt(c.spend)}</b>${c.life ? `<span>еда и бензин</span><b>−${fmt(c.life)}</b>` : ''}</div>
-        <div class="fr"><span>${c.bal < 0 ? 'не хватит' : 'останется'} к ${dShort(c.end)}</span><b class="${c.bal < 0 ? 'bad' : 'ok'}">${sfmt(c.bal)}</b></div>
-        ${c.potSum ? `<div class="sub"><span class="w">если придёт потенциал окна: ${sfmt(c.bal + c.potSum)}</span></div>` : ''}</footer></section>`);
+      const pb = c.bal + c.potSum - c.exps.filter(x => C.pending(x) && c.pots.some(p => p.id === x.src)).reduce((s, x) => s + x.amount, 0);
+      out.push(`<footer class="cf"><div class="calc"><span>${c.k ? 'Было' : 'На руках'}</span><b>${sfmt(c.was)}</b>
+        <span>Придёт</span><b>${c.sure ? '+' : ''}${fmt(c.sure)}</b><span>Траты</span><b>${c.spend ? '−' : ''}${fmt(c.spend)}</b>${c.life ? `<span>Еда и бензин</span><b>−${fmt(c.life)}</b>` : ''}</div>
+        <div class="fr"><span>${c.bal < 0 ? 'Не хватит' : 'Останется'}</span><b class="${c.bal < 0 ? 'bad' : 'ok'}">${fmt(Math.abs(c.bal))}</b></div>
+        ${c.potSum ? `<div class="sub"><span>${c.pots.length === 1 ? `Если придёт «${esc(c.pots[0].name)}»` : 'Если придёт возможное'}</span><span>${pb < 0 ? 'не хватит' : 'останется'} ${fmt(Math.abs(pb))}</span></div>` : ''}</footer></section>`);
     });
     if (C.beyond) out.push(`<button class="beyond" data-a="far">ещё ${C.beyond} ${plural(C.beyond, 'карточка', 'карточки', 'карточек')} после ${dShort(C.lastEnd)}<br><b>${UI.months < 18 ? 'показать дальше' : 'дальше полутора лет'}</b></button>`);
-    board.innerHTML = out.join('');
+    board.innerHTML = out.join(''); fresh = null;
     document.querySelector('[data-top=undo]').disabled = !undo.length;
     document.querySelector('[data-top=redo]').disabled = !redo.length;
   }
@@ -258,7 +259,7 @@
   const isOpenExp = c => !!(UI.ex || {})[iso(c.start)];
   function toggleExp(k) {
     const c = C.cols[k]; UI.ex = UI.ex || {}; UI.ex[iso(c.start)] = !isOpenExp(c); saveUI();
-    const el = board.querySelector(`[data-exps="${k}"]`); if (el) { el.classList.toggle('open', UI.ex[iso(c.start)]); el.classList.toggle('closed', !UI.ex[iso(c.start)]); }
+    const el = board.querySelector(`[data-exps="${k}"]`); if (el) { el.classList.toggle('open', UI.ex[iso(c.start)]); el.classList.toggle('closed', !UI.ex[iso(c.start)]); const b = el.querySelector('.lh'); if (b) b.setAttribute('aria-expanded', UI.ex[iso(c.start)]); }
   }
   function toggleCol(k) {
     const c = C.cols[k]; UI.shut = UI.shut || {}; UI.shut[iso(c.start)] = !isShut(c); saveUI();
@@ -266,25 +267,36 @@
   }
   function incHTML(x) {
     const d = parse(x.date), deps = (C.deps[x.id] || []).filter(e => !e.done);
-    const st = x.done ? 'пришли ' + dShort(d) : 'придут ' + dShort(d) + ', ' + WD[parts(d).wd];
-    return `<div class="card inc${x.done ? ' done' : ''}${x.id === fresh ? ' fresh' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
+    const st = x.done ? dShort(d) : 'придут ' + dShort(d) + ', ' + WD[parts(d).wd];
+    return `<div class="card inc${x.done ? ' done' : ''}${x.id === fresh ? ' fresh' : ''}" data-id="${x.id}" tabindex="0" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
       <span class="nm">${x.done ? '✓ ' : ''}${esc(x.name || 'Доход')}</span><b class="amt">+${fmt(x.amount)}</b>
-      <span class="meta">${st}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
+      <span class="meta">${st}${x.note && !x.done ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
     </div>`;
   }
   // потенциал — бледная пунктирная карточка в своём окне, в суммы не входит
-  function potHTML(x) {
+  function potHTML(x, i, list) {
     const d = parse(x.date), late = d < TODAY, deps = (C.deps[x.id] || []).filter(e => !e.done);
-    return `<div class="card inc potc${late ? ' late' : ''}" data-id="${x.id}" title="Потенциал — пока не считаем. ${esc(x.note || '')}">
-      <span class="nm">${esc(x.name || 'Доход')}</span><b class="amt">~${fmt(x.amount)}</b>
-      <span class="meta">${late ? 'ждал к ' : 'жду к '}${dShort(d)}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
+    return `<div class="card inc potc${late ? ' late' : ''}" data-id="${x.id}" tabindex="0" title="Возможные деньги, пока не считаем. ${esc(x.note || '')}">
+      <span class="nm">${list.length === 1 ? 'Возможно: ' : ''}${esc(x.name || 'Доход')}</span><b class="amt">~${fmt(x.amount)}</b>
+      <span class="meta">${late ? 'ждал к ' : 'к '}${dShort(d)}${x.note ? ' · ' + esc(x.note.split('\n')[0]) : ''}${deps.length ? ` · <span class="dw">ждут: ${deps.map(e => esc(e.name)).join(', ')}</span>` : ''}</span>
       <span class="btns"><button data-a="fact" title="Деньги точно будут — в план">в факт</button></span>
     </div>`;
   }
+  // несколько возможных сворачиваются в одну строку, один виден сразу
+  const isOpenPot = c => !!(UI.pt || {})[iso(c.start)];
+  function potsHTML(c) {
+    const cards = c.pots.map(potHTML).join(''); if (c.pots.length < 2) return cards;
+    const op = isOpenPot(c);
+    return `<div class="potl-list ${op ? 'open' : 'closed'}"><button class="poth" data-pt="${c.k}" aria-expanded="${op}">Возможно, ${c.pots.length}<b>~${fmt(c.potSum)}</b><i class="chev" aria-hidden="true">›</i></button>${cards}</div>`;
+  }
+  function togglePot(k, btn) {
+    const c = C.cols[k], op = !isOpenPot(c); UI.pt = UI.pt || {}; UI.pt[iso(c.start)] = op; saveUI();
+    btn.setAttribute('aria-expanded', op); btn.parentElement.classList.toggle('open', op); btn.parentElement.classList.toggle('closed', !op);
+  }
   function expHTML(x) {
     const d = parse(x.date), late = !x.done && d < TODAY, g = x.goal && goalById(x.goal);
-    return `<div class="card exp${x.done ? ' done' : ''}${C.pending(x) ? ' pend' : ''}${late ? ' late' : ''}${g ? ' gl' : ''}" data-id="${x.id}" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
-      <span class="ck" data-a="ck">${x.done ? '✓' : ''}</span>
+    return `<div class="card exp${x.done ? ' done' : ''}${C.pending(x) ? ' pend' : ''}${late ? ' late' : ''}${g ? ' gl' : ''}" data-id="${x.id}" tabindex="0" title="${esc((x.cat && x.cat !== x.name ? x.cat + ' · ' : '') + (x.note || ''))}">
+      <button class="ck" data-a="ck" aria-label="Оплачено: ${esc(x.name || 'трата')}" aria-pressed="${!!x.done}">${x.done ? '✓' : ''}</button>
       <span class="nm">${x.must ? '<i class="must" title="Обязательная — в щите месяца">⛨</i>' : ''}${g ? '→ ' : ''}${esc(x.name || 'Трата')}${x.src && C.incs[x.src] ? `<i class="part${C.pending(x) ? ' w' : ''}">${C.pending(x) ? 'ждёт' : 'из'}: ${esc(C.incs[x.src].name)}</i>` : ''}${x.note ? `<small>${esc(x.note.split('\n')[0])}</small>` : ''}</span>
       <span class="dt">${dShort(d)}</span><b>${fmt(x.amount)}</b></div>`;
   }
@@ -302,8 +314,8 @@
     }
     if (!seen || seen.mk !== mk || seen.v !== e.all || seen.got !== e.got) { UI.earnSeen = { mk, v: e.all, got: e.got }; saveUI(); }
     const animOn = earnAnim && earnAnim.to === e.got && performance.now() - earnAnim.t0 < 1100;
-    t.push(`<div class="hero"><span class="lbl">${mkName(mk)} · заработано</span><b class="big" id="earnNum">${fmt(animOn ? earnAnim.from : e.got)}</b>
-      <small>${e.all - e.got ? `ещё придёт ${fmt(e.all - e.got)}, будет ${fmt(e.all)}` : 'всё, что ждал, пришло'}${prevBest && e.got > prevBest ? '<i class="rec">★ рекорд</i>' : ''}${C.pots.length ? `<i class="potl">+ потенциал ~${fmt(C.pots.reduce((s, x) => s + x.amount, 0))}</i>` : ''}</small>
+    t.push(`<div class="hero"><span class="lbl">${mkName(mk)}, заработано</span><b class="big" id="earnNum">${fmt(animOn ? earnAnim.from : e.got)}</b>
+      <small>${e.all - e.got ? `Ещё придёт ${fmt(e.all - e.got)}<span class="will">, будет ${fmt(e.all)}</span> ` : 'Всё, что ждал, пришло '}${prevBest && e.got > prevBest ? '<i class="rec">★ рекорд </i>' : ''}${C.pots.length ? `<i class="potl">Возможно ещё ~${fmt(C.pots.reduce((s, x) => s + x.amount, 0))}</i>` : ''}</small>
       <div class="bars">${ks.map((k, i) => `<i class="${k === mk ? 'cur' : k > mk ? 'fut' : ''}" style="height:${Math.max(4, vals[i] / mx * 100)}%" title="${mkName(k)}: ${fmt(vals[i])}"><em>${MS[((k % 12) + 12) % 12]}</em></i>`).join('')}</div></div>`);
     // щит: обязательные платежи месяца, деньги идут на них первыми
     let closed = null;
@@ -312,13 +324,13 @@
       if (prevPct[sh.mk] != null && prevPct[sh.mk] < 1 && sh.pct >= 1 && sh.total && !sh.rest) closed = sh;
       prevPct[sh.mk] = sh.pct;
       const open = sh.rows.filter(r => r.left > 0);
-      t.push(`<div class="shield${sh.pct >= 1 ? ' full' : ''}${sh.urgent ? ' urgent' : ''}" data-act="sh${i}" data-mk="${sh.mk}"><span class="lbl">⛨ ${mkName(sh.mk)} · обязательное</span>
+      t.push(`<div class="shield${sh.pct >= 1 ? ' full' : ''}${sh.urgent ? ' urgent' : ''}${sh.rest ? ' short' : ''}" role="button" tabindex="0" data-act="sh${i}" data-mk="${sh.mk}"><span class="lbl">Обязательное, ${mkName(sh.mk).toLowerCase()}</span>
         <b>${!sh.total ? 'платежей нет' : sh.pct >= 1 ? 'закрыт ✓' : `закрыт на ${pct}%`}</b>
         <div class="sbar"><i style="width:${from}%" data-w="${pct}"></i></div>
-        <div class="srows">${sh.rows.map(r => `<span class="${r.left > 0 ? 'open' : 'okk'}">${esc(r.x.name)} ${r.left > 0 ? fmt(r.left) : '✓'}</span>`).join('')}${open.length || sh.rest || !sh.total ? '' : '<span class="okk">можно выдохнуть</span>'}</div>${sh.rest ? `<small class="rest">на остальные траты не хватит ${fmt(sh.rest)}</small>` : ''}</div>`);
+        <div class="srows">${sh.rows.map(r => `<span class="${r.left > 0 ? 'open' : 'okk'}">${esc(r.x.name)} ${r.left > 0 ? fmt(r.left) : '✓'}</span>`).join('')}${open.length || sh.rest || !sh.total ? '' : '<span class="okk">можно выдохнуть</span>'}</div>${sh.rest ? `<small class="rest">на остальное −${fmt(sh.rest)}</small>` : ''}</div>`);
     });
-    t.push(`<div class="safe${C.safe ? '' : ' zero'}" title="Самый низкий остаток впереди по всему, что вписано: столько можно взять, и ни один платёж не сломается"><span class="lbl">Сверху</span><b>${fmt(C.safe)}</b><small>${C.safe ? 'можно взять — ничего не сломается' : C.low < 0 ? `к ${dShort(C.lowD)} вписано больше, чем придёт, на ${fmt(-C.low)}` : 'всё вписанное уже расписано'}</small></div>`);
-    t.push(`<div class="hand" data-act="hand"><span class="lbl">На руках</span><b>${sfmt(C.base)}</b><small>${S.onHand.ts ? 'сверка ' + new Date(S.onHand.ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : 'нажми, чтобы ввести'}</small></div>`);
+    t.push(`<div class="safe${C.safe ? '' : ' zero'}" title="Самый низкий остаток впереди по всему, что вписано: столько можно взять, и ни один платёж не сломается"><span class="lbl">Сверху</span><b>${fmt(C.safe)}</b><small>${C.safe ? 'можно взять, платежи не пострадают' : C.low < 0 ? `к ${dShort(C.lowD)} −${fmt(-C.low)}` : 'всё вписанное уже расписано'}</small></div>`);
+    t.push(`<div class="hand" role="button" tabindex="0" data-act="hand"><span class="lbl">На руках</span><b>${sfmt(C.base)}</b><small>${S.onHand.ts ? 'сверка ' + new Date(S.onHand.ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : 'нажми, чтобы ввести'}</small></div>`);
     $('tiles').innerHTML = t.join('');
     requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll('.sbar i[data-w]').forEach(i => { i.style.width = i.dataset.w + '%'; })));
     if (animOn) runEarn();
@@ -364,11 +376,11 @@
     const Y = x => (4 + (mx - T(x)) / rng * 40).toFixed(1); // 0..48 по высоте
     const y0 = Y(0), yl = Y((prev + v) / 2), yc = Y(v), yr = Y((v + next) / 2);
     const neg = v < 0;
-    return `<div class="cg${neg ? ' neg' : ''}" data-cg="${k}" title="Остаток к ${dShort(cs[k].end)}: ${sfmt(v)} ₽ — нажми, чтобы увидеть, из чего он">
+    return `<div class="cg${neg ? ' neg' : ''}" role="button" tabindex="0" data-cg="${k}" title="Остаток к ${dShort(cs[k].end)}: ${sfmt(v)} ₽ — нажми, чтобы увидеть, из чего он">
       <svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true">
-        <path class="area" d="M-6 ${y0} L-6 ${yl} L50 ${yc} L106 ${yr} L106 ${y0} Z"/>
-        <line class="zero" x1="-6" x2="106" y1="${y0}" y2="${y0}"/>
-        <polyline points="-6,${yl} 50,${yc} 106,${yr}"/>
+        <path class="area" d="M0 ${y0} L0 ${yl} L50 ${yc} L100 ${yr} L100 ${y0} Z"/>
+        <line class="zero" x1="0" x2="100" y1="${y0}" y2="${y0}"/>
+        <polyline points="0,${yl} 50,${yc} 100,${yr}"/>
       </svg>
       <i class="dot" style="top:${(yc / 48 * 100).toFixed(1)}%"></i>
       <span class="cgv" style="${+yc > 26 ? 'top:2px' : 'bottom:2px'}">${sfmt(v)}</span>
@@ -451,16 +463,17 @@
         <label class="f inl">Какого числа<input name="rday" type="number" min="1" max="31" value="${day}" class="n"></label>
         <p class="hint">Такая же карточка встанет на это число в отмеченные месяцы на год вперёд, начиная с ближайшего.</p></div>`
       : `<label class="chk"><input type="checkbox" name="all"> Сумму, название и число месяца — и для следующих в серии (${ser})</label>`;
+    const moreO = `<details class="more"${it.note || it.cat || it.src || it.goal ? ' open' : ''}><summary>Ещё: комментарий, статья${inc ? '' : ', ждёт доход'}</summary><div>`;
     const body = (inc
       ? `<div class="two">${amountF}${dateF}</div>${nameF}
-        <label class="chk potk"><input type="checkbox" name="pot"${pot ? ' checked' : ''}> Это потенциал — ещё не точно, пока не считаем</label>`
+        <label class="chk potk"><input type="checkbox" name="pot"${pot ? ' checked' : ''}> Возможные деньги: ещё не точно, пока не считаем</label>`
       : `${nameF}<div class="two">${amountF}${dateF}</div>
         <label class="chk"><input type="checkbox" name="must"${it.must ? ' checked' : ''}> ⛨ Обязательная — в щит месяца</label>
-        <label class="f">Ждёт конкретный доход <small>(обычно не нужно — трата платится из общего котла окна)</small><select name="src">${incOptions(it.src)}</select></label>
+        ${moreO}<label class="f">Ждёт конкретный доход (обычно не нужно)<select name="src">${incOptions(it.src)}</select></label>
         ${S.goals.length ? `<label class="f">В копилку<select name="goal"><option value="">—</option>${S.goals.map(g => `<option value="${g.id}"${g.id === it.goal ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>` : ''}`) + `
-      <label class="f">Статья <small>(для себя, необязательно)</small><input name="cat" value="${esc(it.cat || '')}" list="dlCats" autocomplete="off" placeholder="${inc ? 'Долги, Темки, Зарплата' : 'Здоровье, Тачка'}"></label>
+      ${inc ? moreO : ''}<label class="f">Статья<input name="cat" value="${esc(it.cat || '')}" list="dlCats" autocomplete="off" placeholder="${inc ? 'Долги, Темки, Зарплата' : 'Здоровье, Тачка'}"></label>
       <datalist id="dlCats">${cats().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
-      <label class="f">Комментарий<textarea name="note" rows="2" placeholder="что, кому, детали">${esc(it.note || '')}</textarea></label>
+      <label class="f">Комментарий<textarea name="note" rows="2" placeholder="что, кому, детали">${esc(it.note || '')}</textarea></label></div></details>
       ${repF}
       ${x && !inc ? `<label class="chk"><input type="checkbox" name="done"${x.done ? ' checked' : ''}> Оплачено ✓</label>` : ''}`;
     const btns = [];
@@ -470,7 +483,7 @@
       check: f => { const ok = parseAmt(f.amount.value) > 0; if (!ok) { f.amount.setCustomValidity('Сумма?'); f.amount.reportValidity(); f.amount.oninput = () => f.amount.setCustomValidity(''); } return ok; },
       read: f => { const r = {}; [...f.elements].forEach(el => { if (el.name) r[el.name] = el.type === 'checkbox' ? el.checked : el.value; }); return r; }
     });
-    const title = isNew ? (inc ? (it.pot ? 'Новый потенциал' : 'Новый доход') : 'Новая трата') : esc(x.name || '');
+    const title = isNew ? (inc ? (it.pot ? 'Возможный доход' : 'Новый доход') : 'Новая трата') : esc(x.name || '');
     const r = await modal(title, body, btns, f => {
       setTimeout(() => (isNew && !inc ? f.name : f.amount).focus(), 30);
       // число повтора следует за датой, пока его не поменяли руками
@@ -511,7 +524,7 @@
         if (!x && on.length) tgt.date = iso(on.shift()); // новая карточка — сама первая в серии
         on.filter(nd => nd > parse(tgt.date)).forEach(nd => { S.items.push({ ...clone(tgt), id: uid(), date: iso(nd), src: null, done: false, doneTs: 0 }); added++; });
       }
-    }, () => (isNew ? (inc ? (r.pot ? `Потенциал ~${fmt(amount)}` : `+${fmt(amount)} — ${r.name.trim()}`) : 'Трата добавлена') : 'Сохранено') + (added ? ` · и ещё ${added} ${plural(added, 'раз', 'раза', 'раз')} по месяцам` : ''));
+    }, () => (isNew ? (inc ? (r.pot ? `Возможно ~${fmt(amount)}` : `+${fmt(amount)} — ${r.name.trim()}`) : 'Трата добавлена') : 'Сохранено') + (added ? ` · и ещё ${added} ${plural(added, 'раз', 'раза', 'раз')} по месяцам` : ''));
   }
   async function delItem(x) {
     const later = x.series ? S.items.filter(y => y.series === x.series && y.date > x.date) : [];
@@ -741,6 +754,10 @@
   }
   document.addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; }, true);
   function download(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+  function themeMenu(x, y) {
+    const T = window.MLND_THEME, m = T.get();
+    openMenu([['auto', 'Как в системе'], ['light', 'День'], ['dark', 'Ночь']].map(([k, t]) => ({ t: (k === m ? '✓ ' : '') + t, f: () => T.set(k) })), x, y);
+  }
   function moreMenu(x, y) {
     openMenu([
       { t: 'Вперёд на: ' + [2, 3, 6, 12, 18].map(m => (m === UI.months ? `[${m} мес]` : m + ' мес')).join(' · '), f: () => { const o = [2, 3, 6, 12, 18]; UI.months = o[(o.indexOf(UI.months) + 1) % o.length]; saveUI(); render(); } },
@@ -780,6 +797,7 @@
     else if (a === 'undo') doUndo(); else if (a === 'redo') doRedo();
     else if (a === 'today') { board.scrollTo({ left: 0, behavior: 'smooth' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     else if (a === 'more') { const r = b.getBoundingClientRect(); moreMenu(r.right - 240, r.bottom + 4); }
+    else if (a === 'theme') { const r = b.getBoundingClientRect(); themeMenu(r.left, r.bottom + 4); }
     else if (a === 'sync') { const r = b.getBoundingClientRect(); syncMenu(r.left, r.bottom + 4); }
   });
   $('goals').addEventListener('click', e => {
@@ -797,12 +815,13 @@
   }
   board.addEventListener('click', e => {
     const cg = e.target.closest('[data-cg]'); if (cg) { explainCol(+cg.dataset.cg); return; }
+    const pt = e.target.closest('[data-pt]'); if (pt) { togglePot(+pt.dataset.pt, pt); return; }
     const ex = e.target.closest('[data-ex]'); if (ex) { toggleExp(+ex.dataset.ex); return; }
     const tog = e.target.closest('[data-tog]');
     if (tog && mq.matches) { toggleCol(+tog.dataset.tog); return; }
     if (e.target.closest('[data-a=far]')) { UI.months = UI.months < 12 ? 12 : 18; saveUI(); render(); return; }
     const add = e.target.closest('[data-a=addc]');
-    if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Потенциал в это окно', f: () => edit(null, 'inc', { pot: true, date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
+    if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Возможный доход в это окно', f: () => edit(null, 'inc', { pot: true, date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
   });
 
   /* ---------- перетаскивание: мышью сразу, пальцем — после долгого нажатия ---------- */
@@ -881,6 +900,7 @@
 
   /* ---------- клавиши, синхронизация ---------- */
   document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.card,[role=button]')) { e.preventDefault(); if (e.target.matches('.card')) onCardTap(e.target); else e.target.click(); return; }
     if (e.target.closest && e.target.closest('input,textarea,select,dialog')) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
