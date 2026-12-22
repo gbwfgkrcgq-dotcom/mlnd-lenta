@@ -47,6 +47,8 @@
     s.onHand = s.onHand || { amount: 0, ts: 0 };
     if (!s.pool) { poolMigrate(s); s.pool = true; }
     if (!s.v3) { v3Migrate(s); s.v3 = true; }
+    // раньше приход писался полночью по UTC — из-за этого утренняя сверка удваивала доход
+    s.items.forEach(x => { if (x.kind === 'inc' && x.done && x.doneTs === parse(x.date) * DAY) x.doneTs = dayTs(parse(x.date)); });
     return s;
   }
   // «жду»-доходы становятся потенциалом; квартира, кредит, связь и зал — обязательными (щит)
@@ -57,11 +59,14 @@
     });
   }
   // факт-доход в свою дату считается пришедшим сам (✓ не нужна)
-  function arrive() {
+  // время прихода — местная полночь этого дня: сверка, сделанная в тот же день, доход уже включает
+  function dayTs(d) { const p = parts(d); return new Date(p.y, p.m, p.dd).getTime(); }
+  function arriveIn(s) {
     let n = 0;
-    S.items.forEach(x => { if (x.kind === 'inc' && !x.done && !x.pot && !x.wait && parse(x.date) <= TODAY) { x.done = true; x.doneTs = Math.max(parse(x.date) * DAY, x.cts || 0); n++; } });
-    if (n) save();
+    s.items.forEach(x => { if (x.kind === 'inc' && !x.done && !x.pot && !x.wait && parse(x.date) <= TODAY) { x.done = true; x.doneTs = Math.max(dayTs(parse(x.date)), x.cts || 0); n++; } });
+    return n;
   }
+  function arrive() { if (arriveIn(S)) save(); }
   // Переход на «окно = котёл»: привязки к обычным доходам растворяются, к «жду»-доходам остаются.
   // Куски одной траты в одном окне (еда 8 000 + 3 000 + 3 000) склеиваются обратно в одну строку.
   function poolMigrate(s) {
@@ -96,7 +101,7 @@
       pm.forEach((v, id) => { if (!cur.has(id)) S.del[id] = now; });
     });
     if (JSON.stringify(p.settings) !== JSON.stringify(S.settings)) S.sTs = now;
-    if (JSON.stringify(p.onHand) !== JSON.stringify(S.onHand)) S.onHand.ts = Math.max(S.onHand.ts || 0, now);
+    if (strip(p.onHand || {}) !== strip(S.onHand)) S.onHand.u = now;
   }
   function mutate(fn, msg) {
     const prev = JSON.stringify(S);
@@ -171,11 +176,10 @@
     view.forEach(c => {
       c.sure = c.incs.filter(x => !x.done).reduce((s, x) => s + x.amount, 0);
       c.potSum = c.pots.reduce((s, x) => s + x.amount, 0);
-      c.hand = c.k === 0 ? base : 0;
       c.spend = c.exps.filter(x => !x.done && !pending(x)).reduce((s, x) => s + x.amount, 0);
       c.waitSpend = c.exps.filter(x => pending(x)).reduce((s, x) => s + x.amount, 0);
-      c.free = c.hand + c.sure - c.spend - c.life;
     });
+    view.forEach((c, k) => { c.was = k ? view[k - 1].bal : base; });
     const hole = view.find(c => c.bal < 0);
     const waitSum = S.items.filter(isWait).reduce((s, x) => s + x.amount, 0);
     const partN = {}; S.items.forEach(x => { if (x.part) partN[x.part] = (partN[x.part] || 0) + 1; });
@@ -187,25 +191,26 @@
       ev.push({ d, inc: x.kind === 'inc', x });
     });
     ev.sort((p, q) => p.d - q.d || q.inc - p.inc);
-    let run = base, low = base, lowD = TODAY, pool = base; const cover = {};
+    let run = base, low = base, lowD = TODAY, pool = base; const cover = {}, mLow = {};
+    const mkOf = d => { const p = parts(d); return p.y * 12 + p.m; }, curMk = mkOf(TODAY);
     ev.forEach(e => {
       run += e.inc ? e.x.amount : -e.x.amount; if (run < low) { low = run; lowD = e.d; }
+      const em = mkOf(e.d); mLow[em] = Math.min(em in mLow ? mLow[em] : Infinity, run);
       if (e.inc) pool += e.x.amount;
       else if (e.x.must) { const c = Math.max(0, Math.min(e.x.amount, pool)); cover[e.x.id] = c; pool -= c; }
     });
-    const mkOf = d => { const p = parts(d); return p.y * 12 + p.m; }, curMk = mkOf(TODAY);
     const shields = [curMk, curMk + 1].map(mk => {
       const rows = S.items.filter(x => x.kind === 'exp' && x.must && !pending(x) && mkOf(parse(x.date)) === mk).sort((p, q) => p.date.localeCompare(q.date))
         .map(x => { const c = x.done ? x.amount : (cover[x.id] || 0); return { x, c, left: x.amount - c }; });
       const total = rows.reduce((s, r) => s + r.x.amount, 0), got = rows.reduce((s, r) => s + r.c, 0);
-      return { mk, rows, total, got, pct: total ? got / total : 1, urgent: rows.some(r => r.left > 0 && parse(r.x.date) <= TODAY + 7) };
+      return { mk, rows, total, got, pct: total ? got / total : 1, rest: Math.max(0, -(mLow[mk] || 0) - (total - got)), urgent: rows.some(r => r.left > 0 && parse(r.x.date) <= TODAY + 7) };
     });
     const earn = {};
     S.items.forEach(x => { if (x.kind === 'inc' && !isWait(x)) { const k = mkOf(parse(x.date)), e = earn[k] = earn[k] || { all: 0, got: 0 }; e.all += x.amount; if (x.done) e.got += x.amount; } });
+    const beyond = S.items.filter(x => !x.done && colOf(parse(x.date)) < 0).length;
     const pots = S.items.filter(isWait).sort((p, q) => p.date.localeCompare(q.date));
-    C = { parts: partN, cols: view, colOf, incs, deps, isWait, pending, base, hole, waitSum, first, lastEnd, safe: Math.max(0, low), low, lowD, shields, earn, curMk, mkOf, pots };
+    C = { parts: partN, cols: view, colOf, incs, deps, isWait, pending, base, hole, waitSum, first, lastEnd, safe: Math.max(0, low), low, lowD, shields, earn, curMk, mkOf, pots, beyond };
   }
-  const usedOf = id => (C.deps[id] || []).reduce((s, x) => s + x.amount, 0);
 
   /* ---------- копилки ---------- */
   function goalStat(g) {
@@ -227,19 +232,21 @@
         ${graphHTML(c.k)}
         <header class="ch" data-tog="${c.k}"><span class="cd"><b>${dShort(c.start)}</b> <span>— ${dShort(c.end)}</span>${now ? '<i>сейчас</i>' : ''}</span>
           <span class="cb ${c.bal < 0 ? 'bad' : ''}" title="Остаток к ${dShort(c.end)}">${sfmt(c.bal)}</span><span class="chev" aria-hidden="true">›</span>
-          <span class="csum">${c.sure ? `<em class="in">+${fmt(c.sure)}</em>` : ''}${c.spend ? `<em class="out">−${fmt(c.spend)}</em>` : ''}<em class="${c.free < 0 ? 'bad' : ''}">${c.free < 0 ? 'не хватает ' + fmt(-c.free) : 'свободно ' + fmt(c.free)}</em></span></header>`);
+          <span class="csum">${c.sure ? `<em class="in">+${fmt(c.sure)}</em>` : ''}${c.spend ? `<em class="out">−${fmt(c.spend)}</em>` : ''}${c.potSum ? `<em class="w">~${fmt(c.potSum)}</em>` : ''}</span></header>`);
       // доходы окна — полосой наверху
       out.push(`<div class="istrip">${c.incs.map(incHTML).join('') + c.pots.map(potHTML).join('') || '<div class="noinc">в этом окне доходов нет</div>'}</div>`);
-      out.push(`<div class="pool">${c.hand ? `<span>на руках ${sfmt(c.hand)}</span>` : ''}<span>${c.hand ? '+ придёт' : 'придёт'} <b>${fmt(c.sure)}</b></span>${c.potSum ? `<span class="w">потенциал ~${fmt(c.potSum)}</span>` : ''}</div>`);
       S.goals.forEach(g => { const d = parse(g.due); if (d >= c.start && d <= c.end) { const st = goalStat(g); out.push(`<div class="buy" title="Покупка из копилки — остаток не трогает">◎ ${esc(g.name)} — ${fmt(g.target)} из копилки${st.short ? ` · не хватит ${fmt(st.short)}` : ' ✓'}</div>`); } });
       // траты окна — общий список, платятся из котла
       // траты свёрнуты в строку — раскрываются по нажатию
       const op = isOpenExp(c), mustSum = c.exps.filter(x => x.must && !x.done).reduce((s, x) => s + x.amount, 0);
       out.push(`<div class="exps${c.exps.length ? '' : ' empty'}${op ? ' open' : ' closed'}" data-exps="${c.k}">${c.exps.length ? `<button class="lh" data-ex="${c.k}">траты · ${fmt(c.spend)}<span class="n">${outs.length}</span>${mustSum ? `<span class="m">⛨ ${fmt(mustSum)}</span>` : ''}${c.waitSpend ? `<span class="w">ждут ${fmt(c.waitSpend)}</span>` : ''}<i class="chev">›</i></button>` : ''}${c.exps.map(expHTML).join('')}</div>`);
       out.push(`<button class="addc" data-a="addc" data-col="${c.k}">＋ в это окно</button>`);
-      out.push(`<footer class="cf"><div class="fr"><span>${c.free < 0 ? 'в окне впритык, не хватает' : 'свободно в окне'}</span><b class="${c.free < 0 ? 'bad' : 'ok'}">${c.free < 0 ? fmt(-c.free) : fmt(c.free)}</b></div>
-        <div class="sub">${c.life ? `<span title="Еда и бензин считаются сами: ${fmt(lifePerDay())} в день">еда и бензин −${fmt(c.life)}</span>` : ''}<span class="${c.bal < 0 ? 'bad' : ''}">остаток ${sfmt(c.bal)}</span></div></footer></section>`);
+      out.push(`<footer class="cf"><div class="calc"><span>${c.k ? 'было' : 'на руках'}</span><b class="${c.was < 0 ? 'bad' : ''}">${sfmt(c.was)}</b>
+        <span>придёт</span><b class="ok">+${fmt(c.sure)}</b><span>траты</span><b>−${fmt(c.spend)}</b>${c.life ? `<span>еда и бензин</span><b>−${fmt(c.life)}</b>` : ''}</div>
+        <div class="fr"><span>${c.bal < 0 ? 'не хватит' : 'останется'} к ${dShort(c.end)}</span><b class="${c.bal < 0 ? 'bad' : 'ok'}">${sfmt(c.bal)}</b></div>
+        ${c.potSum ? `<div class="sub"><span class="w">если придёт потенциал окна: ${sfmt(c.bal + c.potSum)}</span></div>` : ''}</footer></section>`);
     });
+    if (C.beyond) out.push(`<button class="beyond" data-a="far">ещё ${C.beyond} ${plural(C.beyond, 'карточка', 'карточки', 'карточек')} после ${dShort(C.lastEnd)}<br><b>${UI.months < 18 ? 'показать дальше' : 'дальше полутора лет'}</b></button>`);
     board.innerHTML = out.join('');
     document.querySelector('[data-top=undo]').disabled = !undo.length;
     document.querySelector('[data-top=redo]').disabled = !redo.length;
@@ -286,26 +293,29 @@
   function renderTiles() {
     const mk = C.curMk, e = C.earn[mk] || { all: 0, got: 0 }, t = [];
     // заработано в этом месяце: всё фактовое с датой в месяце; столбики — соседние месяцы
-    const ks = [-3, -2, -1, 0, 1, 2].map(i => mk + i), vals = ks.map(k => (C.earn[k] || {}).all || 0), mx = Math.max(1, ...vals);
+    const ks = [-3, -2, -1, 0, 1, 2].map(i => mk + i), vals = ks.map(k => (C.earn[k] || {})[k === mk ? 'got' : 'all'] || 0), mx = Math.max(1, ...vals);
     const prevBest = Math.max(0, ...Object.keys(C.earn).filter(k => +k < mk).map(k => C.earn[k].all));
     const seen = UI.earnSeen; let burst = false;
-    if (seen && seen.mk === mk && e.all > seen.v) { earnAnim = { from: seen.v, to: e.all, t0: performance.now() }; burst = true; }
-    if (!seen || seen.mk !== mk || seen.v !== e.all) { UI.earnSeen = { mk, v: e.all }; saveUI(); }
-    const animOn = earnAnim && earnAnim.to === e.all && performance.now() - earnAnim.t0 < 1100;
-    t.push(`<div class="hero"><span class="lbl">${mkName(mk)} · заработано</span><b class="big" id="earnNum">${fmt(animOn ? earnAnim.from : e.all)}</b>
-      <small>пришло ${fmt(e.got)}${e.all - e.got ? ` · ещё придёт ${fmt(e.all - e.got)}` : ''}${prevBest && e.all > prevBest ? '<i class="rec">★ рекорд</i>' : ''}${C.pots.length ? `<i class="potl">+ потенциал ~${fmt(C.pots.reduce((s, x) => s + x.amount, 0))}</i>` : ''}</small>
+    if (seen && seen.got != null && seen.mk === mk) {
+      if (e.got > seen.got) earnAnim = { from: seen.got, to: e.got, t0: performance.now() };
+      burst = e.all > seen.v;
+    }
+    if (!seen || seen.mk !== mk || seen.v !== e.all || seen.got !== e.got) { UI.earnSeen = { mk, v: e.all, got: e.got }; saveUI(); }
+    const animOn = earnAnim && earnAnim.to === e.got && performance.now() - earnAnim.t0 < 1100;
+    t.push(`<div class="hero"><span class="lbl">${mkName(mk)} · заработано</span><b class="big" id="earnNum">${fmt(animOn ? earnAnim.from : e.got)}</b>
+      <small>${e.all - e.got ? `ещё придёт ${fmt(e.all - e.got)}, будет ${fmt(e.all)}` : 'всё, что ждал, пришло'}${prevBest && e.got > prevBest ? '<i class="rec">★ рекорд</i>' : ''}${C.pots.length ? `<i class="potl">+ потенциал ~${fmt(C.pots.reduce((s, x) => s + x.amount, 0))}</i>` : ''}</small>
       <div class="bars">${ks.map((k, i) => `<i class="${k === mk ? 'cur' : k > mk ? 'fut' : ''}" style="height:${Math.max(4, vals[i] / mx * 100)}%" title="${mkName(k)}: ${fmt(vals[i])}"><em>${MS[((k % 12) + 12) % 12]}</em></i>`).join('')}</div></div>`);
     // щит: обязательные платежи месяца, деньги идут на них первыми
     let closed = null;
     C.shields.forEach((sh, i) => {
       const pct = Math.round(sh.pct * 100), from = prevPct[sh.mk] != null ? Math.round(prevPct[sh.mk] * 100) : pct;
-      if (prevPct[sh.mk] != null && prevPct[sh.mk] < 1 && sh.pct >= 1 && sh.total) closed = sh;
+      if (prevPct[sh.mk] != null && prevPct[sh.mk] < 1 && sh.pct >= 1 && sh.total && !sh.rest) closed = sh;
       prevPct[sh.mk] = sh.pct;
       const open = sh.rows.filter(r => r.left > 0);
       t.push(`<div class="shield${sh.pct >= 1 ? ' full' : ''}${sh.urgent ? ' urgent' : ''}" data-act="sh${i}" data-mk="${sh.mk}"><span class="lbl">⛨ ${mkName(sh.mk)} · обязательное</span>
         <b>${!sh.total ? 'платежей нет' : sh.pct >= 1 ? 'закрыт ✓' : `закрыт на ${pct}%`}</b>
         <div class="sbar"><i style="width:${from}%" data-w="${pct}"></i></div>
-        <div class="srows">${sh.rows.map(r => `<span class="${r.left > 0 ? 'open' : 'okk'}">${esc(r.x.name)} ${r.left > 0 ? fmt(r.left) : '✓'}</span>`).join('')}${open.length ? '' : sh.total ? '<span class="okk">можно выдохнуть</span>' : ''}</div></div>`);
+        <div class="srows">${sh.rows.map(r => `<span class="${r.left > 0 ? 'open' : 'okk'}">${esc(r.x.name)} ${r.left > 0 ? fmt(r.left) : '✓'}</span>`).join('')}${open.length || sh.rest || !sh.total ? '' : '<span class="okk">можно выдохнуть</span>'}</div>${sh.rest ? `<small class="rest">на остальные траты не хватит ${fmt(sh.rest)}</small>` : ''}</div>`);
     });
     t.push(`<div class="safe${C.safe ? '' : ' zero'}" title="Самый низкий остаток впереди по всему, что вписано: столько можно взять, и ни один платёж не сломается"><span class="lbl">Сверху</span><b>${fmt(C.safe)}</b><small>${C.safe ? 'можно взять — ничего не сломается' : C.low < 0 ? `к ${dShort(C.lowD)} вписано больше, чем придёт, на ${fmt(-C.low)}` : 'всё вписанное уже расписано'}</small></div>`);
     t.push(`<div class="hand" data-act="hand"><span class="lbl">На руках</span><b>${sfmt(C.base)}</b><small>${S.onHand.ts ? 'сверка ' + new Date(S.onHand.ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : 'нажми, чтобы ввести'}</small></div>`);
@@ -378,8 +388,10 @@
   function moveIncTo(x, k) {
     const c = C.cols[k], d = parse(x.date);
     if (d >= c.start && d <= c.end) return;
-    const nd = c.start, delta = nd - d;
-    mutate(() => { x.date = iso(nd); if (x.wait) x.wait = iso(Math.max(nd, parse(x.wait) + delta)); shiftDeps(x, nd); }, `${x.name}: ${dShort(d)} → ${dShort(nd)}`);
+    if (x.done) { toast(`${x.name}: деньги уже пришли, переносить нечего. Ошибся датой — поправь в карточке`, 4000); return; }
+    // в текущем окне начало уже прошло: ставим последний день окна, иначе доход сразу считался бы пришедшим
+    const nd = c.start > TODAY ? c.start : c.end;
+    mutate(() => { x.date = iso(nd); if (nd <= TODAY) x.cts = Date.now(); shiftDeps(x, nd); }, `${x.name}: ${dShort(d)} → ${dShort(nd)}`);
   }
   function linkExp(e, inc) {
     if (e.src === inc.id) return;
@@ -388,36 +400,10 @@
     if (sib) { mutate(() => { sib.amount += e.amount; S.items = S.items.filter(y => y !== e); }, `${e.name}: части соединены — ${fmt(sib.amount)} из «${inc.name}»`); return; }
     mutate(() => { e.src = inc.id; if (moved) e.date = inc.date; }, `${e.name} — ждёт «${inc.name}»${moved ? ', сдвинута на ' + dShort(parse(inc.date)) : ''}${C.isWait(inc) ? ': пока не придут, не в плане' : ''}`);
   }
-  // нехватка под доходом: последние траты (целиком или частью) переезжают на другой доход или в «без источника»
-  function coverGap(inc, target) {
-    if (target && target.id === inc.id) return;
-    let need = usedOf(inc.id) - inc.amount; if (need <= 0) return;
-    const total = need, deps = (C.deps[inc.id] || []).filter(e => !e.done).slice().reverse();
-    mutate(() => {
-      for (const e of deps) {
-        if (need <= 0) break;
-        const take = Math.min(need, e.amount); need -= take;
-        const date = target && parse(e.date) < parse(target.date) ? target.date : e.date;
-        const part = e.part || (e.part = 'p' + e.id);
-        const sib = S.items.find(y => y !== e && y.part === part && !y.done && (y.src || null) === (target ? target.id : null));
-        if (sib) sib.amount += take;
-        else if (take === e.amount) { e.src = target ? target.id : null; e.date = date; continue; }
-        else S.items.push({ ...clone(e), id: uid(), amount: take, src: target ? target.id : null, date, done: false, doneTs: 0 });
-        e.amount -= take;
-        if (e.amount <= 0) S.items = S.items.filter(y => y !== e);
-      }
-    }, `${fmt(total)} перенесено ${target ? 'на «' + target.name + '»' : 'в «без источника»'}`);
-  }
-  async function pickGap(inc) {
-    const need = usedOf(inc.id) - inc.amount;
-    const r = await modal('Не хватает ' + fmt(need), `<p>«${esc(inc.name)}» не покрывает траты под ним. Откуда взять ${fmt(need)}? Трата разделится на части.</p><label class="f">Из какого дохода<select name="s">${incOptions(null).replace('— без источника —', '— пока без источника —')}</select></label>`,
-      [{ t: 'Отмена', skip: true, v: null }, { t: 'Перенести', cls: 'primary', read: f => ({ s: f.s.value }) }]);
-    if (!r) return;
-    coverGap(inc, r.s ? byId(r.s) : null);
-  }
   function looseExp(e, k) {
     const c = C.cols[k], d = parse(e.date), inside = d >= c.start && d <= c.end;
     if (!e.src && inside) return;
+    if (e.done && !inside) { toast(`${e.name}: уже оплачено, переносить нечего`, 3000); return; }
     const nd = inside ? d : Math.max(c.start, Math.min(c.end, TODAY > c.start && TODAY <= c.end ? TODAY : c.start));
     mutate(() => { e.src = null; e.date = iso(nd); }, `${e.name} — ${inside ? 'из общего котла окна' : 'на ' + dShort(nd)}`);
   }
@@ -463,7 +449,7 @@
     const repF = !ser ? `<label class="chk"><input type="checkbox" name="rep"> Повторять по месяцам</label>
       <div class="repbox"><div class="mrow">${MS.map((m, i) => `<label class="mchip"><input type="checkbox" name="m${i}" checked><span>${m}</span></label>`).join('')}<button type="button" class="mall">все / ни одного</button></div>
         <label class="f inl">Какого числа<input name="rday" type="number" min="1" max="31" value="${day}" class="n"></label>
-        <p class="hint">Такая же карточка встанет на это число в отмеченные месяцы — на год вперёд.</p></div>`
+        <p class="hint">Такая же карточка встанет на это число в отмеченные месяцы на год вперёд, начиная с ближайшего.</p></div>`
       : `<label class="chk"><input type="checkbox" name="all"> Сумму, название и число месяца — и для следующих в серии (${ser})</label>`;
     const body = (inc
       ? `<div class="two">${amountF}${dateF}</div>${nameF}
@@ -492,6 +478,7 @@
       const b = f.querySelector('.mall'); if (b) b.onclick = () => { const cs = [...f.querySelectorAll('.mchip input')], on = !cs.every(c => c.checked); cs.forEach(c => { c.checked = on; }); };
     });
     if (!r) return;
+    if (x) x = byId(x.id) || x;
     if (r === 'del') { delItem(x); return; }
     const amount = parseAmt(r.amount), d = parse(r.date);
     let added = 0;
@@ -516,12 +503,13 @@
       if (r.rep) {
         const rd = Math.max(1, Math.min(31, +r.rday || parts(d).dd)), p = parts(d);
         tgt.series = tgt.series || 's' + tgt.id;
-        for (let k = 1; k <= 12; k++) {
-          const yy = p.y + Math.floor((p.m + k) / 12), mm = (p.m + k) % 12;
-          if (!r['m' + mm]) continue;
-          const nd = dnum(yy, mm, Math.min(rd, dim(yy, mm)));
-          S.items.push({ ...clone(tgt), id: uid(), date: iso(nd), src: null, done: false, doneTs: 0 }); added++;
+        const on = [];
+        for (let k = 0; k <= 12; k++) {
+          const yy = p.y + Math.floor((p.m + k) / 12), mm = (p.m + k) % 12, nd = dnum(yy, mm, Math.min(rd, dim(yy, mm)));
+          if (r['m' + mm] && nd >= d && nd < d + 365) on.push(nd);
         }
+        if (!x && on.length) tgt.date = iso(on.shift()); // новая карточка — сама первая в серии
+        on.filter(nd => nd > parse(tgt.date)).forEach(nd => { S.items.push({ ...clone(tgt), id: uid(), date: iso(nd), src: null, done: false, doneTs: 0 }); added++; });
       }
     }, () => (isNew ? (inc ? (r.pot ? `Потенциал ~${fmt(amount)}` : `+${fmt(amount)} — ${r.name.trim()}`) : 'Трата добавлена') : 'Сохранено') + (added ? ` · и ещё ${added} ${plural(added, 'раз', 'раза', 'раз')} по месяцам` : ''));
   }
@@ -542,15 +530,17 @@
     const r = await modal('В факт: ' + esc(x.name), `<p class="hint">Деньги точно будут — заказ оплачен, договорились. С этого момента они в плане.</p><div class="two"><label class="f">Сколько<input name="a" value="${x.amount}" inputmode="decimal" required></label><label class="f">Когда придут<input name="d" type="date" value="${iso(Math.max(TODAY, parse(x.date)))}" required></label></div>`,
       [{ t: 'Отмена', skip: true, v: null }, { t: 'В факт ✓', cls: 'primary', read: f => ({ a: parseAmt(f.a.value), d: parse(f.d.value) }) }], f => setTimeout(() => f.a.select(), 30));
     if (!r || !(r.a > 0)) return;
+    x = byId(x.id) || x;
     mutate(() => { x.amount = r.a; x.date = iso(r.d); x.pot = false; x.wait = null; x.cts = Date.now(); fresh = x.id; }, `${x.name} — в факте: +${fmt(r.a)}${r.d > TODAY ? ', придут ' + dShort(r.d) : ''}`);
   }
   async function editHand() {
-    const r = await modal('Сколько сейчас на руках', `<label class="f">Карты + наличные<input name="a" value="${Math.round(C.base)}" inputmode="decimal" required></label><p class="hint">Это точка отсчёта: дальше факт-доходы в свою дату и оплаченные ✓ траты сами прибавляются или вычитаются.</p>`,
-      [{ t: 'Отмена', skip: true, v: null }, { t: 'Сохранить', cls: 'primary', read: f => f.a.value }], f => setTimeout(() => f.a.select(), 30));
-    if (r == null) return;
-    const neg = /^\s*[-−]/.test(r), a = parseAmt(r.replace(/^\s*[-−]/, ''));
+    const td = S.items.filter(x => x.kind === 'inc' && x.done && parse(x.date) === TODAY);
+    const r = await modal('Сколько сейчас на руках', `<label class="f">Карты + наличные<input name="a" value="${Math.round(C.base)}" inputmode="decimal" required></label><p class="hint">Это точка отсчёта: дальше факт-доходы в свою дату и оплаченные ✓ траты сами прибавляются или вычитаются.</p>${td.length ? `<label class="chk"><input type="checkbox" name="inc" checked> Сегодняшние доходы (${td.map(x => esc(x.name) + ' ' + fmt(x.amount)).join(', ')}) уже в этой сумме</label>` : ''}`,
+      [{ t: 'Отмена', skip: true, v: null }, { t: 'Сохранить', cls: 'primary', read: f => ({ v: f.a.value, inc: !f.inc || f.inc.checked }) }], f => setTimeout(() => f.a.select(), 30));
+    if (!r) return;
+    const neg = /^\s*[-−]/.test(r.v), a = parseAmt(r.v.replace(/^\s*[-−]/, ''));
     if (!(a >= 0)) return;
-    mutate(() => { S.onHand = { amount: neg ? -a : a, ts: Date.now() }; }, 'На руках: ' + sfmt(neg ? -a : a));
+    mutate(() => { const ts = Date.now(); S.onHand = { amount: neg ? -a : a, ts }; S.items.forEach(x => { if (td.some(y => y.id === x.id)) x.doneTs = r.inc ? Math.min(x.doneTs, ts) : ts + 1; }); }, 'На руках: ' + sfmt(neg ? -a : a));
   }
   async function editGoal(g) {
     const r = await modal(g ? 'Копилка «' + esc(g.name) + '»' : 'Новая копилка', `
@@ -559,7 +549,7 @@
       <label class="f">К какой дате<input name="d" type="date" value="${g ? g.due : ''}" required></label></div>
       <label class="f">Уже отложено<input name="s" value="${g && g.saved0 ? g.saved0 : ''}" inputmode="decimal" placeholder="0"></label>
       <label class="f">Комментарий<textarea name="note" rows="2">${esc(g && g.note || '')}</textarea></label>
-      <p class="hint">Взносы — траты «→ ${esc(g ? g.name : 'Цветы')}» под доходами. Сама покупка берётся из копилки и остаток не трогает.</p>`,
+      <p class="hint">Взносы — траты «→ ${esc(g ? g.name : 'Цветы')}» в окнах. Сама покупка берётся из копилки и остаток не трогает.</p>`,
     [...(g ? [{ t: 'Удалить', cls: 'danger', skip: true, v: 'del' }] : []), { t: 'Отмена', skip: true, v: null }, { t: 'Сохранить', cls: 'primary', read: f => ({ n: f.n.value.trim(), t: parseAmt(f.t.value), d: f.d.value, s: parseAmt(f.s.value) || 0, note: f.note.value.trim() }) }]);
     if (!r) return;
     if (r === 'del') { mutate(() => { S.goals = S.goals.filter(y => y !== g); S.items.forEach(x => { if (x.goal === g.id) x.goal = null; }); }, 'Копилка убрана, взносы остались тратами'); return; }
@@ -653,18 +643,20 @@
     if (!r.ok) throw ghErr(r.status);
   }
   // склейка двух версий: по карточкам побеждает более свежая правка; удаления помнятся
+  const seedIds = new Set(((window.MLND2_SEED || {}).items || []).map(x => x.id));
   function merge(loc, rem) {
     const del = Object.assign({}, rem.del || {});
     Object.entries(loc.del || {}).forEach(([k, v]) => { if (!(del[k] >= v)) del[k] = v; });
     const pick = (la, lb) => {
       const m = new Map(); (lb || []).forEach(x => m.set(x.id, x));
-      (la || []).forEach(x => { const o = m.get(x.id); if (!o || (x.u || 0) >= (o.u || 0)) m.set(x.id, x); });
+      (la || []).forEach(x => { const o = m.get(x.id); if (o ? (x.u || 0) > (o.u || 0) : (x.u || !seedIds.has(x.id))) m.set(x.id, x); });
       return [...m.values()].filter(x => !(del[x.id] >= (x.u || 0)));
     };
     const out = Object.assign({}, rem, loc);
     out.items = pick(loc.items, rem.items); out.goals = pick(loc.goals, rem.goals); out.del = del;
-    out.onHand = (loc.onHand || {}).ts >= ((rem.onHand || {}).ts || 0) ? loc.onHand : rem.onHand;
-    if ((rem.sTs || 0) > (loc.sTs || 0)) { out.settings = rem.settings; out.sTs = rem.sTs; }
+    const hv = s => (s.onHand || {}).u || (s.onHand || {}).ts || 0;
+    out.onHand = hv(loc) > hv(rem) ? loc.onHand : rem.onHand || loc.onHand;
+    if ((rem.sTs || 0) >= (loc.sTs || 0) && rem.settings) { out.settings = rem.settings; out.sTs = rem.sTs; }
     out.pool = !!(loc.pool || rem.pool); out.v3 = !!(loc.v3 || rem.v3);
     return clone(out);
   }
@@ -676,7 +668,7 @@
     b.textContent = { off: '☁ синхрон', ok: '☁ ✓', busy: '☁ …', err: '☁ !', offline: '☁ нет сети' }[st] || '☁';
     b.title = { off: 'Синхрон между устройствами выключен — нажми, чтобы включить', ok: 'Синхронизировано' + (msg ? ': ' + msg : ''), busy: 'Синхронизирую…', err: 'Синхрон не прошёл: ' + (msg || ''), offline: 'Нет сети — отправлю, когда появится' }[st] || '';
   }
-  function syncSoon(ms) { if (!syncCfg) return; clearTimeout(sTimer); sTimer = setTimeout(syncNow, ms || 1500); }
+  function syncSoon(ms) { if (!syncCfg) return; clearTimeout(sTimer); sTimer = setTimeout(() => { sTimer = null; syncNow(); }, ms || 1500); }
   async function syncNow() {
     if (!syncCfg) return;
     if (sBusy) { sAgain = true; return; }
@@ -685,7 +677,7 @@
     try {
       for (let tries = 0; ; tries++) {
         const r = await ghGet(syncCfg.token);
-        const rem = r.text ? await decS(r.text) : null;
+        const rem = r.text ? normalize(await decS(r.text)) : null; if (rem) arriveIn(rem);
         const merged = rem ? merge(S, rem) : clone(S);
         if (canon(merged) !== canon(S)) {
           // пока открыт редактор или идёт перетаскивание — не подменяем данные под руками
@@ -751,7 +743,7 @@
   function download(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
   function moreMenu(x, y) {
     openMenu([
-      { t: 'Вперёд на: ' + [2, 3, 6, 12].map(m => (m === UI.months ? `[${m} мес]` : m + ' мес')).join(' · '), f: () => { const o = [2, 3, 6, 12]; UI.months = o[(o.indexOf(UI.months) + 1) % o.length]; saveUI(); render(); } },
+      { t: 'Вперёд на: ' + [2, 3, 6, 12, 18].map(m => (m === UI.months ? `[${m} мес]` : m + ' мес')).join(' · '), f: () => { const o = [2, 3, 6, 12, 18]; UI.months = o[(o.indexOf(UI.months) + 1) % o.length]; saveUI(); render(); } },
       { t: '⚙ Настройки…', f: settings },
       { t: '☁ Синхрон между устройствами…', f: () => syncMenu(x, y) },
       '-',
@@ -808,6 +800,7 @@
     const ex = e.target.closest('[data-ex]'); if (ex) { toggleExp(+ex.dataset.ex); return; }
     const tog = e.target.closest('[data-tog]');
     if (tog && mq.matches) { toggleCol(+tog.dataset.tog); return; }
+    if (e.target.closest('[data-a=far]')) { UI.months = UI.months < 12 ? 12 : 18; saveUI(); render(); return; }
     const add = e.target.closest('[data-a=addc]');
     if (add) { const c = C.cols[+add.dataset.col]; const r = add.getBoundingClientRect(); openMenu([{ t: '＋ Доход в это окно', f: () => edit(null, 'inc', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Потенциал в это окно', f: () => edit(null, 'inc', { pot: true, date: Math.max(c.start, Math.min(TODAY, c.end)) }) }, { t: '＋ Трата в это окно', f: () => edit(null, 'exp', { date: Math.max(c.start, Math.min(TODAY, c.end)) }) }], r.left, r.bottom + 4); }
   });
@@ -817,7 +810,7 @@
   board.addEventListener('pointerdown', e => {
     const card = e.target.closest('.card'); if (!card || e.button > 0) return;
     if (e.target.closest('button,[data-a=ck]')) return;
-    dg = { card, id: card.dataset.id, gap: !!card.dataset.gap, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', on: false, timer: null };
+    dg = { card, id: card.dataset.id, x0: e.clientX, y0: e.clientY, touch: e.pointerType !== 'mouse', on: false, timer: null };
     if (dg.touch) { card.classList.add('press'); dg.timer = setTimeout(() => { if (dg) { startDrag(dg.x0, dg.y0); if (navigator.vibrate) navigator.vibrate(15); } }, 380); }
   });
   function startDrag(x, y) {
@@ -825,22 +818,22 @@
     const r = dg.card.getBoundingClientRect();
     const g = dg.card.cloneNode(true); g.classList.add('ghost'); g.style.width = r.width + 'px';
     dg.dx = x - r.left; dg.dy = y - r.top; dg.ghost = g; document.body.appendChild(g);
-    dg.card.classList.add('dragging'); document.body.classList.add('dragging', byId(dg.id).kind === 'inc' && !dg.gap ? 'drag-inc' : 'drag-exp');
+    dg.card.classList.add('dragging'); document.body.classList.add('dragging', byId(dg.id).kind === 'inc' ? 'drag-inc' : 'drag-exp');
     moveGhost(x, y);
   }
   function moveGhost(x, y) {
     dg.x = x; dg.y = y;
     dg.ghost.style.transform = `translate(${x - dg.dx}px,${y - dg.dy}px) rotate(1.5deg)`;
     document.querySelectorAll('.over').forEach(el => el.classList.remove('over'));
-    const t = dropTarget(x, y, dg.id, dg.gap); if (t) t.el.classList.add('over');
+    const t = dropTarget(x, y, dg.id); if (t) t.el.classList.add('over');
     autoScroll();
   }
-  function dropTarget(x, y, id, gap) {
+  function dropTarget(x, y, id) {
     const el = document.elementFromPoint(x, y); if (!el) return null;
     const it = byId(id); if (!it) return null;
     const pot = el.closest('.pot'); if (pot && it.kind === 'exp') return { el: pot, inc: byId(pot.dataset.pot) };
     const col = el.closest('.col'); if (!col) return null;
-    if (it.kind === 'exp' || gap) {
+    if (it.kind === 'exp') {
       const inc = el.closest('.card.inc');
       if (inc && inc.dataset.id !== id) return { el: inc, inc: byId(inc.dataset.id) };
       return { el: el.closest('.exps') || col.querySelector('.exps'), col: +col.dataset.col };
@@ -871,13 +864,12 @@
     if (!dg) return;
     const d = dg; dg = null; clearTimeout(d.timer); cancelAnimationFrame(asT);
     d.card.classList.remove('press', 'dragging');
-    if (!d.on) { if (!cancel && e && e.type === 'pointerup') { if (d.gap) pickGap(byId(d.id)); else onCardTap(d.card, e.target); } return; }
+    if (!d.on) { if (!cancel && e && e.type === 'pointerup') { onCardTap(d.card, e.target); } return; }
     d.ghost.remove(); document.body.classList.remove('dragging', 'drag-inc', 'drag-exp');
     document.querySelectorAll('.over').forEach(el => el.classList.remove('over'));
     if (cancel) return;
-    const t = dropTarget(d.x, d.y, d.id, d.gap), it = byId(d.id); if (!t || !it) return;
-    if (d.gap) coverGap(it, t.inc || null);
-    else if (it.kind === 'inc') moveIncTo(it, t.col);
+    const t = dropTarget(d.x, d.y, d.id), it = byId(d.id); if (!t || !it) return;
+    if (it.kind === 'inc') moveIncTo(it, t.col);
     else if (t.inc) linkExp(it, t.inc);
     else looseExp(it, t.col);
   }
@@ -896,7 +888,10 @@
   });
   window.addEventListener('storage', e => { if (e.key === LS && e.newValue) { const s = safeJSON(e.newValue); if (s) { S = normalize(s); render(); } } });
   // синхрон: при открытии, при возврате в приложение, раз в минуту и когда появилась сеть
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(300); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncSoon(300);
+    else if (sTimer) { clearTimeout(sTimer); sTimer = null; syncNow(); } // уходим из приложения — досылаем правку сразу
+  });
   window.addEventListener('online', () => syncSoon(300));
   window.addEventListener('offline', () => { if (syncCfg) setSync('offline'); });
   setInterval(() => { if (!document.hidden) syncSoon(10); }, 60000);
